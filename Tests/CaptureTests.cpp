@@ -403,12 +403,20 @@ void testMidBandPairFollowsTheConstruction()
             expect(peakMagnitude >= magnitude(configuration, peak / neighbour)
                        && peakMagnitude >= magnitude(configuration, peak * neighbour),
                    "mid-band peak is not a local maximum of the summed response on " + cell);
-            // The same walk, made here: nothing in the band is deeper than
-            // the hole, nothing within a fourth below it taller than the peak.
+            // The same walk, made here: no antiresonance in the band (a point
+            // under both its neighbours) is deeper than the hole, nothing
+            // within a fourth below it taller than the peak. A band edge
+            // still falling to a hole outside the band is not one (the Jumbo
+            // Mahogany's lower edge under 1.9.70's pushing rule).
             const double step = std::pow(2.0, 1.0 / 96.0);
             double deepest = holeMagnitude, tallest = peakMagnitude;
             for (double hz = 450.0; hz <= 800.0; hz *= step)
-                deepest = std::min(deepest, magnitude(configuration, hz));
+            {
+                const double here = magnitude(configuration, hz);
+                if (here < magnitude(configuration, hz / step)
+                    && here < magnitude(configuration, hz * step))
+                    deepest = std::min(deepest, here);
+            }
             for (double hz = hole / 1.3348 * step; hz < hole; hz *= step)
                 tallest = std::max(tallest, magnitude(configuration, hz));
             // The stored float centres round the walk's points by about 6e-8,

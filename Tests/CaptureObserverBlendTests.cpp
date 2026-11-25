@@ -38,6 +38,11 @@ struct AcustraEngineTestAccess
     {
         return engine.bodyConfigurations_[3 * shape + wood].count;
     }
+    // The slots g21's own bank fills; the joint body and the continuation follow.
+    static int ordered(const AcustraEngine& engine, int shape, int wood)
+    {
+        return engine.bodyConfigurations_[3 * shape + wood].ordered;
+    }
 };
 }
 
@@ -113,12 +118,13 @@ void testApprovedObservation(const std::vector<Reference>& rows)
     auto engine = std::make_unique<Engine>();
     // Frozen approved microphone mixture precedes player-contact damping.
     // Preserve that observation fixture; production loaded rate mapping and
-    // calibration-domain checks below remain enabled. It precedes 1.9.66's
-    // rocking rule too, which scales the measured moment paths the mixture
-    // observes, not the mixture (testRockingRuleScope).
+    // calibration-domain checks below remain enabled. It precedes the
+    // radiation rule too (rocking 1.9.66, pushing 1.9.70), which scales the
+    // measured paths the mixture observes, not the mixture
+    // (testRadiationRuleScope).
     auto realism = engine->performanceRealism();
     realism.playerBodyLoading = false;
-    realism.typicalRocking = false;
+    realism.typicalRadiation = false;
     engine->setPerformanceRealism(realism);
     engine->prepare(48000, 64);
     double worst = 0.0;
@@ -138,37 +144,42 @@ void testApprovedObservation(const std::vector<Reference>& rows)
               << " complex residues, max relative error " << worst << '\n';
 }
 
-// The rocking rule (RockingRadiationData.h) scales the moment input's
-// observations only: every pole and every force observation is the body's
-// as measured, at every construction.
-void testRockingRuleScope()
+// The radiation rule (TypicalRadiationData.h) scales g21's force and moment
+// observations, never a pole, at every construction. The continuation's
+// residues follow the bank's top octave, which g21's modes under 3 kHz
+// reach only through their tails.
+void testRadiationRuleScope()
 {
     auto typical = std::make_unique<Engine>();
     auto measured = std::make_unique<Engine>();
     auto realism = measured->performanceRealism();
-    realism.typicalRocking = false;
+    realism.typicalRadiation = false;
     measured->setPerformanceRealism(realism);
     typical->prepare(48000, 64);
     measured->prepare(48000, 64);
-    int changed = 0;
+    int force = 0, moment = 0;
     for (int shape = 0; shape < 4; ++shape)
         for (int wood = 0; wood < 3; ++wood)
         {
             const int count = Access::count(*typical, shape, wood);
-            expect(count == Access::count(*measured, shape, wood),
-                   "the rocking rule changed a construction's mode count");
+            expect(count == Access::count(*measured, shape, wood)
+                       && Access::ordered(*typical, shape, wood) == Access::ordered(*measured, shape, wood),
+                   "the radiation rule changed a construction's mode count");
             for (int slot = 0; slot < count; ++slot)
             {
                 const auto a = Access::observation(*typical, shape, wood, slot);
                 const auto b = Access::observation(*measured, shape, wood, slot);
-                expect(a.pole == b.pole && a.residue[0] == b.residue[0] && a.residue[1] == b.residue[1],
-                       "the rocking rule reached a pole or a force observation at construction "
+                expect(a.pole == b.pole, "the radiation rule moved a pole at construction "
                        + std::to_string(3 * shape + wood) + ", slot " + std::to_string(slot));
-                changed += (a.residue[2] != b.residue[2]) + (a.residue[3] != b.residue[3]);
+                if (slot >= Access::ordered(*typical, shape, wood))
+                    continue;
+                force += (a.residue[0] != b.residue[0]) + (a.residue[1] != b.residue[1]);
+                moment += (a.residue[2] != b.residue[2]) + (a.residue[3] != b.residue[3]);
             }
         }
-    expect(changed > 0, "the rocking rule changed no moment observation");
-    std::cout << "rocking rule: " << changed << " moment observations scaled, poles and force kept\n";
+    expect(force > 0 && moment > 0, "the radiation rule left the force or the moment observations");
+    std::cout << "radiation rule: " << force << " force and " << moment
+              << " moment observations of g21's modes scaled, poles kept\n";
 }
 
 void testRateMapping(const std::vector<Reference>& rows)
@@ -281,7 +292,7 @@ int main(int argc, char** argv)
         if (argc != 2) throw std::runtime_error("expected approved fixture path");
         const auto rows = readReference(argv[1]);
         testApprovedObservation(rows);
-        testRockingRuleScope();
+        testRadiationRuleScope();
         testRateMapping(rows);
         testCalibrationDomain();
     }

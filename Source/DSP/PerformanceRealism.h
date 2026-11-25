@@ -110,10 +110,11 @@ struct PerformanceRealism
     // (AcustraEngine::writePickRelease). Off, the direction follows the sign
     // of a sampled cross term, which flips with velocity on some notes.
     bool pickReleaseDirection { true };
-    // Hold the measured body's rocking (moment) radiation to the anechoic
-    // flamencas' median where it stands over it, from 300 Hz to 3 kHz
-    // (RockingRadiationData.h). Off, the body radiates its moment as measured.
-    bool typicalRocking { true };
+    // Hold the measured body's pushing (force) and rocking (moment)
+    // radiation to the anechoic flamencas' median where it stands over it,
+    // from 300 Hz to 3 kHz (TypicalRadiationData.h). Off, the body radiates
+    // both as measured.
+    bool typicalRadiation { true };
     // In a line played legato, a key overlapping the last note takes that
     // note's string when no free string is under the hand
     // (AcustraEngine::chooseString). Off, a note never takes a string whose

@@ -7,7 +7,7 @@
 #include "MeasuredBridgeData.h"
 #endif
 #include "MeasuredJointBodyData.h"
-#include "RockingRadiationData.h"
+#include "TypicalRadiationData.h"
 #include "SteelBodyBlend.h"
 #include "ConstructionLoudnessData.h"
 #include "CaptureVoicingData.h"
@@ -1411,19 +1411,23 @@ static_assert(steelBlendBridgeModeCount <= ACUSTRA_BRIDGE_MODE_COUNT,
 static_assert(detail::measuredSteelT1PlateQWeight == detail::steelBlendT1PlateQWeight,
               "MeasuredBodyData.h was written with another D weight than "
               "SteelBodyBlend.h's: rerun Tools/GenerateBodyForcePair.py --plate-q median");
-constexpr bool rockingScalesMatchBank() noexcept
+constexpr bool radiationScalesMatchBank() noexcept
 {
     for (std::size_t index = 0; index < detail::measuredSteelBodyModes.size(); ++index)
-        if (detail::measuredSteelRockingScales[index].frequency
-            != detail::measuredSteelBodyModes[index].frequency)
+        if (detail::measuredSteelPushingScales[index].frequency
+                != detail::measuredSteelBodyModes[index].frequency
+            || detail::measuredSteelRockingScales[index].frequency
+                != detail::measuredSteelBodyModes[index].frequency)
             return false;
     return true;
 }
-static_assert(detail::measuredSteelRockingScales.size()
+static_assert(detail::measuredSteelPushingScales.size()
                   == detail::measuredSteelBodyModes.size()
-              && rockingScalesMatchBank(),
-              "RockingRadiationData.h was written for another body bank: "
-              "rerun Tools/GenerateRockingRadiation.py --write");
+              && detail::measuredSteelRockingScales.size()
+                  == detail::measuredSteelBodyModes.size()
+              && radiationScalesMatchBank(),
+              "TypicalRadiationData.h was written for another body bank: "
+              "rerun Tools/GenerateTypicalRadiation.py --write");
 
 // The joint-pole body's own Shape morph: its A0 and T1 are its own modes.
 BodyShapeMorph steelJointMorph(const AnchorTransform& anchor,
@@ -5061,7 +5065,7 @@ void AcustraEngine::setPerformanceRealism(
     // Both reshape the body's modes, which prepare builds once.
     const bool bodyChanged = options.playerBodyLoading
             != performanceRealism_.playerBodyLoading
-        || options.typicalRocking != performanceRealism_.typicalRocking;
+        || options.typicalRadiation != performanceRealism_.typicalRadiation;
     performanceRealism_ = options;
     if (bodyChanged)
         bodyConfigurationsReady_ = false;
@@ -5422,8 +5426,8 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
 
     // One radiation mode into the next slot: `index` is its place in the bank
     // it was fitted in and `layerMorph` that bank's Shape morph; `share` is
-    // its part's share of the steel blend (exactly 1 outside it); `rocking`
-    // scales its moment residues at each microphone.
+    // its part's share of the steel blend (exactly 1 outside it); `pushing`
+    // and `rocking` scale its force and moment residues at each microphone.
     int slot = 0;
     // Keep the original observations until their high-band statistical
     // continuation has been generated. The audition mixed completed banks;
@@ -5431,7 +5435,8 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
     std::array<std::array<std::complex<float>, 4>, bodyModeCount> captured {};
     const auto place = [&] (const detail::MeasuredBodyMode& measured, int index,
                             const BodyShapeMorph& layerMorph, float share, int spatialMode,
-                            const detail::RockingRadiationScale& rocking)
+                            const detail::RadiationScale& pushing,
+                            const detail::RadiationScale& rocking)
     {
         auto& mode = configuration.modes[static_cast<std::size_t>(slot++)];
         const auto& morph = layerMorph;
@@ -5520,9 +5525,9 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
         // and the .4 original component of the approved pressure mixture.
         const float airGain = lowBodyMode
             ? physicalCalibration_.lowBodyModeGain : 1.0f;
-        const auto left = airGain * scaledResidue(
+        const auto left = airGain * pushing.treble * scaledResidue(
             measured.leftReal, measured.leftImaginary);
-        const auto right = scaledResidue(
+        const auto right = pushing.upper * scaledResidue(
             measured.upperReal, measured.upperImaginary);
         mode.leftReal = left.real();
         mode.leftImaginary = left.imag();
@@ -5543,15 +5548,18 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
         for (int input = 0; input < 2; ++input)
         {
             const auto treble = input == 0
-                ? std::complex<float>(measured.leftReal, measured.leftImaginary)
+                ? pushing.treble * std::complex<float>(
+                    measured.leftReal, measured.leftImaginary)
                 : rocking.treble * std::complex<float>(
                     measured.leftMomentReal, measured.leftMomentImaginary);
             const auto bass = input == 0
-                ? std::complex<float>(measured.rightReal, measured.rightImaginary)
+                ? pushing.bass * std::complex<float>(
+                    measured.rightReal, measured.rightImaginary)
                 : rocking.bass * std::complex<float>(
                     measured.rightMomentReal, measured.rightMomentImaginary);
             const auto upperBout = input == 0
-                ? std::complex<float>(measured.upperReal, measured.upperImaginary)
+                ? pushing.upper * std::complex<float>(
+                    measured.upperReal, measured.upperImaginary)
                 : rocking.upper * std::complex<float>(
                     measured.upperMomentReal, measured.upperMomentImaginary);
             // .4 original + .2 unboosted treble + .1 measured blend. The
@@ -5571,35 +5579,40 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
     // Steel on its Original guitar plays the blend (SteelBodyBlend.h): g21's
     // bank, then the joint-pole body's kept modes on its own morph.
     //
-    // g21's rocking radiation is held to the anechoic flamencas' where it
-    // stands out, from 300 Hz to 3 kHz (RockingRadiationData.h,
-    // Tools/GenerateRockingRadiation.py). A steel pluck reaches the body
-    // mostly as the bridge's rocking, and of the archive's 63 guitars g21's
-    // rocking path at the upper-bout microphone stands second highest at
-    // 1.3-1.5 kHz: 10.7 dB over its own 0.5-3 kHz level where the others'
-    // median is 2.0 dB. The Jumbo's morph puts that group on 1176 Hz, the
-    // partial G, C and Cadd9 share across four strings, which strummed chords
-    // piled up as one resonance (Docs/decisions.md, 2026-11-25). Its pushing
-    // residues, every pole and the bridge are as measured; the joint body's
-    // kept modes (under 550 Hz, where the rule moves g21's by under 0.5 dB)
-    // keep theirs.
-    constexpr detail::RockingRadiationScale asMeasured { 0.0f, 1.0f, 1.0f, 1.0f };
+    // g21's radiation, its pushing and its rocking, is held to the anechoic
+    // flamencas' where it stands out, from 300 Hz to 3 kHz
+    // (TypicalRadiationData.h, Tools/GenerateTypicalRadiation.py). Of the
+    // archive's 63 guitars, g21's rocking path at the upper-bout microphone
+    // stands second highest at 1.3-1.5 kHz, 10.7 dB over its own 0.5-3 kHz
+    // level where the others' median is 2.0 dB; the Jumbo's morph puts that
+    // group on 1176 Hz, the partial G, C and Cadd9 share across four strings,
+    // which strummed chords piled up as one resonance. Its pushing path
+    // stands highest of the 63 at 500 Hz, its 482 and 515 Hz modes, 14-16 dB
+    // over its own level at the treble and bass microphones where the
+    // others' median is 5 dB (Docs/decisions.md, 2026-11-25). Every pole and
+    // the bridge are as measured; the joint body's kept modes, a second fit
+    // of g21 under 550 Hz, keep theirs, as the blend was chosen by ear.
+    constexpr detail::RadiationScale asMeasured { 0.0f, 1.0f, 1.0f, 1.0f };
     constexpr int ownCount = static_cast<int>(std::min(
         bank.size(), static_cast<std::size_t>(bodyModeCount)));
     for (int index = 0; index < ownCount; ++index)
+    {
+        const auto typical = performanceRealism_.typicalRadiation;
         place(bank[static_cast<std::size_t>(index)], index, shapeMorph,
               steelBlendG21Share(bank[static_cast<std::size_t>(index)].frequency),
               index < 2 ? index : -1,
-              performanceRealism_.typicalRocking
-                  ? detail::measuredSteelRockingScales[static_cast<std::size_t>(index)]
-                  : asMeasured);
+              typical ? detail::measuredSteelPushingScales[static_cast<std::size_t>(index)]
+                      : asMeasured,
+              typical ? detail::measuredSteelRockingScales[static_cast<std::size_t>(index)]
+                      : asMeasured);
+    }
     if (steelBlendJointShare > 0.0f)
     {
         const auto jointMorph = steelJointMorph(wideSteelAnchorTransform, shape, material);
         for (const auto index : steelJointKept)
             place(steelJointRadiationModes[index], static_cast<int>(index),
                   jointMorph, steelBlendJointShare,
-                  index == 1 ? 2 : (index == 2 ? 3 : -1), asMeasured);
+                  index == 1 ? 2 : (index == 2 ? 3 : -1), asMeasured, asMeasured);
     }
     const int measuredCount = slot;
     // The measured banks stop where their fit stopped (10 kHz before the
@@ -5844,24 +5857,30 @@ void AcustraEngine::locateMidBand(BodyConfiguration& configuration, double sampl
 {
     configuration.midPeakHz = 0.0f;
     configuration.midHoleHz = 0.0f;
-    // A 1/96-octave walk: the hole is the band's deepest point, the peak
-    // the highest point within a fourth below it (MicrophoneBalanceData.h).
+    // A 1/96-octave walk: the hole is the band's deepest antiresonance, a
+    // point under both its neighbours, the peak the highest point within a
+    // fourth below it (MicrophoneBalanceData.h). A band edge still falling
+    // towards a hole outside the band is not one, and can lie lower than
+    // every hole inside it: under 1.9.70's pushing rule the Jumbo
+    // Mahogany's deepest hole sits at 447 Hz, under the band.
     constexpr double stepsPerOctave = 96.0;
     const double step = std::pow(2.0, 1.0 / stepsPerOctave);
     double holeHz = 0.0, holeMagnitude = std::numeric_limits<double>::infinity();
+    double below = summedMicrophoneMagnitude(configuration,
+                                             detail::originalMidHoleLowerHz / step, sampleRate);
+    double here = summedMicrophoneMagnitude(configuration, detail::originalMidHoleLowerHz, sampleRate);
     for (double hz = detail::originalMidHoleLowerHz; hz <= detail::originalMidHoleUpperHz; hz *= step)
     {
-        const double magnitude = summedMicrophoneMagnitude(configuration, hz, sampleRate);
-        if (magnitude < holeMagnitude)
+        const double above = summedMicrophoneMagnitude(configuration, hz * step, sampleRate);
+        if (here < below && here < above && here < holeMagnitude)
         {
-            holeMagnitude = magnitude;
+            holeMagnitude = here;
             holeHz = hz;
         }
+        below = here;
+        here = above;
     }
-    // A band edge that is still falling is not an antiresonance.
-    if (!(holeHz > 0.0)
-        || !(summedMicrophoneMagnitude(configuration, holeHz / step, sampleRate) > holeMagnitude)
-        || !(summedMicrophoneMagnitude(configuration, holeHz * step, sampleRate) > holeMagnitude))
+    if (!(holeHz > 0.0))
         return;
     double peakHz = 0.0, peakMagnitude = 0.0;
     bool first = true;

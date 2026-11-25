@@ -28,7 +28,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # JUCE's macOS AU and Standalone wrappers compile C/Objective-C translation
 # units, so non-Xcode generators require both languages here.
-project(Acustra VERSION 1.9.69 LANGUAGES C CXX)
+project(Acustra VERSION 1.9.70 LANGUAGES C CXX)
 include(cmake/Distribution.cmake)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -827,13 +827,14 @@ if(BUILD_TESTING)
                                  "${CMAKE_CURRENT_SOURCE_DIR}/Tools/GenerateBodyForcePair.py"
                                  --self-test)
                 set_tests_properties(Acustra.GenerateBodyForcePair PROPERTIES TIMEOUT 180)
-                # g21's rocking radiation against the anechoic flamencas'
-                # (Source/DSP/RockingRadiationData.h); --check needs the archive.
-                add_test(NAME Acustra.GenerateRockingRadiation
+                # g21's pushing and rocking radiation against the anechoic
+                # flamencas' (Source/DSP/TypicalRadiationData.h); --check needs
+                # the archive.
+                add_test(NAME Acustra.GenerateTypicalRadiation
                          COMMAND "${Python3_EXECUTABLE}"
-                                 "${CMAKE_CURRENT_SOURCE_DIR}/Tools/GenerateRockingRadiation.py"
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/Tools/GenerateTypicalRadiation.py"
                                  --self-test)
-                set_tests_properties(Acustra.GenerateRockingRadiation PROPERTIES TIMEOUT 60)
+                set_tests_properties(Acustra.GenerateTypicalRadiation PROPERTIES TIMEOUT 60)
                 # The steel blend's parallel part (Source/DSP/SteelBodyBlend.h).
                 add_test(NAME Acustra.GenerateJointBody
                          COMMAND "${Python3_EXECUTABLE}"

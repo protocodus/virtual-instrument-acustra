@@ -188,10 +188,11 @@ void testLowMidCancellationRegression()
     dry.captureFilter.enabled = false;
     // C#5, treble-string force/moment. The fixture was B4, where the former
     // weighting stood only 0.8 dB over the reference, on the 589 and 655 Hz
-    // modes' rocking residues; under 1.9.66's rocking rule
-    // (RockingRadiationData.h) it cuts there too, 5.2 dB under. At C#5 it
-    // stands 4.0 dB over the reference on the bank as measured and 9.8 dB
-    // over under the rule, where the intended contour cuts 5.4 dB.
+    // modes' rocking residues; under 1.9.66's rocking rule it cuts there
+    // too, 5.2 dB under. At C#5 it stands 4.0 dB over the reference on the
+    // bank as measured, 9.8 dB over under the rocking rule alone and 4.4 dB
+    // over under 1.9.70's rule on both paths (TypicalRadiationData.h),
+    // where the intended contour cuts 5.4 dB.
     constexpr double frequency = 554.365262; // C#5
     constexpr double arm = 1.25;
     const auto raw = modalResponse(bank, frequency, arm, false);

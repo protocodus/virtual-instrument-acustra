@@ -39,6 +39,30 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.70 — 2026-12-01 — a flatter lower midrange
+
+- The measured body also pushes unusually hard around 500 Hz: its two modes
+  there radiate 14-16 dB over the body's own level at the treble and bass
+  microphones, the most of the archive's 63 guitars, where the others'
+  median stands 5 dB over theirs. Between 300 Hz and 3 kHz the body's modes
+  now push, as they have twisted since 1.9.66, no harder than the median of
+  the five anechoic flamencas at each microphone; nothing is raised, and the
+  body's tuning, the bridge and everything outside that band are unchanged.
+- On strummed chords one sixth octave per Shape falls 3 to 7 dB, where the
+  Shape puts those modes (about 400-445 Hz on the Jumbo, 445-500 on the
+  Dreadnought, 500 on the Auditorium, 560-630 on the Parlor); the remaining
+  lines the setups scan found at 659, 734 and 824 Hz fall 0.4 to 1.4 dB.
+- Sessions. Every construction is re-levelled to the default Dreadnought,
+  which this leaves 0.3 LU quieter, and the Pick cells now take their full
+  headroom allowance, so at the same controls a construction plays 0.1-0.6
+  LU quieter with Finger or Thumb and 0.3-1.3 LU with the Pick. All eight
+  factory Output trims moved to keep each demo's loudness (Dreadnought
+  +1.5 dB, Parlor -5.7, Mahogany Steel Thumb -5.4, Jumbo -4.5, Palm Muted
+  -3.4, DADGAD -6.6, Open G -0.8, Piezo -8.1); saved values recall as
+  stored.
+- Chosen by ear from a listening set on 2026-11-25 and confirmed on
+  2026-12-01 ([decisions](Docs/decisions.md)).
+
 ### 1.9.69 — 2026-11-27 — a chord change played legato stays in one hand
 
 - A chord change played legato on a keyboard, the new chord's keys going
@@ -1210,10 +1234,10 @@ idle, are members of one two-way junction, which bounds sympathetic ringing.
 The body's normal force and moment drive 132 measured radiation poles, shared
 with the bridge where both measurements see the same resonance, continued
 statistically above the fitted 10 kHz band. Where the measured guitar's
-moment radiates more than the median of five anechoically measured
-flamencas between 300 Hz and 3 kHz, its moment residues are held to that
-median at each microphone
-([`RockingRadiationData.h`](Source/DSP/RockingRadiationData.h)). Steel
+force or moment radiates more than the median of five anechoically measured
+flamencas between 300 Hz and 3 kHz, its force or moment residues are held
+to that median at each microphone
+([`TypicalRadiationData.h`](Source/DSP/TypicalRadiationData.h)). Steel
 plays a lighter blend measured to stand in for the listener's preferred mix
 ([`SteelBodyBlend.h`](Source/DSP/SteelBodyBlend.h)). The microphone
 observation is a fixed weighted mix of measured and spatial pressure paths;
@@ -1578,11 +1602,12 @@ separates verified errors from accepted approximations.
 - Shape and Body Material morph one measured, nylon-strung flamenca (g21);
   the steel-string mobility level comes from one other guitar. A measured body
   of each size, and a bridge mobility measured strung on a steel-string
-  guitar, would replace the morphs. Where g21's moment radiation stands over
-  five anechoically measured flamencas' median between 300 Hz and 3 kHz it
-  is held to that median (1.9.66): a population rule that makes g21 typical
-  of flamencas, not a measured steel-string body. Above 3 kHz, where g21's
-  rocking also ranks high among the archive's 63 guitars, it is as measured.
+  guitar, would replace the morphs. Where g21's pushing (force) or rocking
+  (moment) radiation stands over five anechoically measured flamencas'
+  median between 300 Hz and 3 kHz it is held to that median (rocking 1.9.66,
+  pushing 1.9.70): a population rule that makes g21 typical of flamencas,
+  not a measured steel-string body. Above 3 kHz, where g21's rocking also
+  ranks high among the archive's 63 guitars, it is as measured.
 - The parallel polarisation reaches the body through the measured rocking,
   not a measured tangential admittance; the saddle's in-plane translation is
   unmeasured. Where the fundamental sits on a body mode the pair the two

@@ -246,6 +246,146 @@ notes meant to ring needs the key-up that has not happened yet. Intervals
 wider than a major third are untouched. Notes held across an arpeggio keep
 their strings even where no hand reaches (D3 with F#3 on the A string's 9th
 fret), by the owner's direction not to block such combinations.
+## 2026-11-25 — the measured body's pushing held to the anechoic flamencas' too, from 300 Hz to 3 kHz, 1.9.70 (the owner chose B)
+
+**What was decided.** After 1.9.66 the owner asked whether other setups
+carry the same fault. A scan of every Shape x Wood x Picking setup and the
+eight factory presets, twelve strummed chords each, found no line standing
+out the way 1176 Hz had on the Jumbo. The strongest that remain (Dreadnought
+659 Hz, Auditorium Spruce 734 Hz, Parlor Mahogany 824 Hz) sit on g21's
+native 728 Hz mode, whose pushing (force) radiation, Rh = (Rt + Rb)/2,
+stands about 4 dB over the flamencas' at the bass and upper-bout
+microphones (9th of the archive's 63 guitars). Read the way 1.9.66 read the
+rocking, g21's pushing is the most atypical of the 63 in the sixth octave at
+500 Hz, where its 482 and 515 Hz modes lie: 13.9 dB over its own median
+0.5-3 kHz level at the treble microphone and 15.8 dB at the bass, where the
+other 62 guitars' median stands 4.9 and 4.7 dB over theirs (1st of 63 at
+both, 3rd at the upper bout). The question was whether 1.9.66's rule belongs
+on the pushing path too.
+
+**The set.** Not blind. Every file through `acustra::Performer` at 48 kHz in
+64-sample blocks, A and B built from the same source and flags but for the
+rule. Dreadnought Steel as loaded (strummed C, F and E), Auditorium Spruce
+Pick and Parlor Mahogany Pick at the engine's default controls (G, E7 and
+Dm; A, Am and C), 9.5 s each, and Jumbo Steel Pick as loaded on scene 4 of
+the playing-styles demo (8.5 s); each phrase puts string partials on the
+line the scan flagged for that body. Whole-file RMS of both channels matched
+to A: B +0.23 dB (Dreadnought), +0.55 (Auditorium), +0.52 (Parlor), +0.62
+(Jumbo).
+
+- **A**: 1.9.66 as pushed.
+- **B**: 1.9.66 with the same rule on the pushing path: each g21 mode's
+  force residues, per microphone, scaled down to the five flamencas' median
+  where g21 stands over it, never raised, from 300 Hz to 3 kHz, with the
+  same population, sixth octaves and reference band (each path's median
+  over 0.5-3 kHz). It lowers 36 of g21's 46 modes in the band: the native
+  482 and 515 Hz modes 3 to 8 dB, 728 Hz 4 dB at the bass and upper-bout
+  microphones, up to 4 dB at 1.0-1.6 kHz there and up to 3.3 dB at
+  2.0-2.3 kHz at the treble.
+
+Each region's power against the file's 70 Hz-11 kHz total, B less A, before
+trimming:
+
+| | Dreadnought | Auditorium | Parlor | Jumbo |
+| --- | ---: | ---: | ---: | ---: |
+| the flagged line (659, 734, 824, 1319 Hz) | -1.0 | -0.5 | -0.5 | +0.1 |
+| most-cut sixth octave | 500 Hz -3.6 | 500 Hz -3.4 | 561 Hz -3.9 | 445 Hz -5.4 |
+| next | 445 Hz -3.0 | 1.12 kHz -2.0 | 1.26 kHz -2.8 | 397 Hz -3.0 |
+| above 3.2 kHz (mean) | +0.3 | +0.6 | +0.5 | +0.7 |
+
+Over the whole scan B moves the 659, 734 and 824 Hz lines by only -0.4 to
+-1.4 dB, the Jumbo's 1176 and 1319 Hz lines by 0.3 dB at most and the median
+strongest line by -0.4 dB: a steel pluck drives the body mostly through the
+rocking, so the pushing path carries a small share of those lines. What B
+changes is the lower mids, one sixth octave per Shape 3 to 7 dB where the
+morph puts the 482 and 515 Hz modes (about 400-445 Hz on the Jumbo, 445-500
+on the Dreadnought, 500 on the Auditorium, 560-630 on the Parlor). The Rack
+device's released-1.3.3 witnesses passed under B, the Dreadnought Steel
+Finger harmonics 5.50 dB (D3 H8) and 5.76 dB (G3 H5) under 1.3.3's of a 6 dB
+limit (2.48 and 3.20 under A), and `Acustra.MutedPickAttack` read -19.72 dB
+against 1.3.3's -18.98 (A -20.01).
+
+**The choice.** The owner chose **B** on 2026-11-25 ("ok lets go with b
+then", and "Ship B as 1.9.67" on the decision card), after the set was sent
+with its key, and confirmed it on 2026-12-01 ("ok lets go b"). By then
+1.9.67 to 1.9.69 had reached main from other work, so B ships as 1.9.70 on
+top of them. The measurements describe the letters; they did not choose.
+
+**What it licensed.** The generator, renamed `Tools/GenerateTypicalRadiation.py`,
+writes both paths' factors by the one rule to
+`Source/DSP/TypicalRadiationData.h` (formerly `RockingRadiationData.h`); the
+rocking rows are 1.9.66's, unchanged. The engine multiplies g21's force
+residues by the pushing factors at the treble, bass and upper-bout
+microphones as it multiplies the moment residues by the rocking ones. Poles,
+the bridge, the joint-pole body's kept modes and g21's modes outside
+300 Hz-3 kHz are as in 1.9.66; the statistical continuation above 10 kHz
+follows the bank's top octave, which the rule reaches only through the
+tails of modes under 3 kHz. The pushing table is the one B was rendered
+with, and the shipped engine plays the set's B again up to a level: the
+residual is 146 dB under at the two constructions played at default Output,
+and 39-46 dB under on Dreadnought Steel and Jumbo Steel Pick, where the new
+trims move the output stage's level and the new loudness table the
+Dreadnought's 20% piezo blend. The rule takes no invented number; its
+levels, population, band and sixth octaves are 1.9.66's.
+
+**What the change needed.**
+
+- `PerformanceRealism::typicalRocking` is now `typicalRadiation` and switches
+  both paths off together. `Acustra.CaptureObserverBlend` compares its frozen
+  pre-rule mixture with it off, and `testRadiationRuleScope` (formerly
+  `testRockingRuleScope`) holds that the rule moves no pole at any
+  construction and reaches both paths: 828 force and 612 moment
+  observations of g21's modes change. `Acustra.GenerateTypicalRadiation`
+  runs the generator's self-test.
+- The mid-band capture dip (`AcustraEngine::locateMidBand`) is placed by the
+  deepest antiresonance between 450 and 800 Hz and the strong mode within a
+  fourth below it. B changes which antiresonance is deepest: on every
+  construction the hole moves from the one between g21's 589 and 655 Hz
+  modes to the one between its 515 and 589 Hz modes (on the Dreadnought
+  Spruce from 563 to 509 Hz), and the dip stays on the same 515 Hz mode as
+  the Shape places it, 459.9 Hz on the Dreadnought Spruce as before. On the
+  Jumbo Mahogany, the lowest-scaled construction, that hole falls at 447 Hz,
+  under the band, and the walk, which took the band's lowest point and gave
+  up when that point was the band's falling edge, gave the construction no
+  dip; `Acustra.Capture` failed on it. The walk now takes the deepest
+  antiresonance inside the band, as its definition says, and places the
+  Jumbo Mahogany's dip on 403.8 Hz, where 1.9.66 had it; the other eleven
+  constructions' pairs are unchanged by the fix, the four the set played
+  among them. The test's independent walk reads the same definition.
+- `Acustra.CaptureVoicing`'s C#5 fixture still exposes the former modal
+  weighting's error: 4.4 dB over the reference under the rule on both paths
+  (4.0 as measured, 9.8 under the rocking rule alone) against the contour's
+  5.4 dB cut. The figures are beside the fixture.
+- Construction loudness: B leaves the default cell, Dreadnought Spruce
+  Finger on the stereo microphones, 0.31 LU quieter (-26.80 to -27.11
+  LUFS), and with the table as it was, 8 of 108 cells and captures fell
+  past the calibration's 1 LU (stereo -1.09..+0.94, mono -1.24..+0.97,
+  piezo -0.16..+1.05 LU). `Tools/CalibrateConstructionLoudness.py`
+  rewrote `ConstructionLoudnessData.h` from its own renders under the five
+  native tuning guards (`--strum-measurements`), and `--check` now passes
+  in full: every cell within 1 LU on every capture, the native strums
+  inside their 9 dB, and every Pick cell short of 1 dB of headroom given the
+  level the tolerance allows, the Pick headroom rule left open since
+  1.9.65. At the same controls a construction plays 0.06-0.63 LU
+  quieter with Finger or Thumb and 0.30-1.33 LU with the Pick than in
+  1.9.66 to 1.9.69, on any capture.
+- All eight factory Output trims were re-pinned to keep each demo's
+  BS.1770 integrated loudness where 1.9.65 had it: Dreadnought +1.3 to
+  +1.5 dB, Parlor -6.3 to -5.7, Mahogany Steel Thumb -5.5 to -5.4, Jumbo
+  -5.5 to -4.5, Palm Muted -4.2 to -3.4, DADGAD -7.2 to -6.6, Open G -1.4 to
+  -0.8, Piezo -9.0 to -8.1. Every demo sits within 0.05 LU of 1.9.65, and
+  every normal Main median inside its 1.3.3 window in `Acustra.OutputLevels`
+  (Dreadnought 2.85 dB over 1.3.3's of 3.50, DADGAD 2.05 of 2.25). The
+  Rack's factory patches take them when its pin advances.
+
+**What it did not license.** Outside 300 Hz-3 kHz both paths are as
+measured. No steel-string body was measured; the rule makes g21 typical of
+five flamencas, not of a jumbo. The mid-band dip is an authored refinement
+aimed at the same 515 Hz mode this rule lowers, and it stays as it was: the
+owner heard B with it, and whether it still earns its cut under the rule is
+a question of its own. Nor does B remove what the owner still hears on
+Jumbo Steel Pick as metallic ringing overtones (2026-12-01); that stays
+open.
 
 ## 2026-11-25 — the measured body's rocking held to the anechoic flamencas' from 300 Hz to 3 kHz, 1.9.66 (the owner chose B, then C: B up to 3 kHz)
 
