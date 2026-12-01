@@ -163,10 +163,10 @@ int checkReleaseProtocol()
     constexpr double latencyAt48k = 7.0 + 96.0;
     const double expectedSeconds = 2.0 + (3000.0 + 1.0 + latencyAt48k) / 48000.0;
     // The floor moves with an Output above unity (LimitsFor). This expected a
-    // bare 2.0e-3 while Output's default was 0 dB; since 1.9.58 the default is
-    // the first factory preset's trim, +1.1 dB, and the check failed on a
-    // bound nothing had changed.
-    const double expectedFloor = 2.0e-3 * std::max (1.0, std::pow (10.0,
+    // bare floor while Output's default was 0 dB; since 1.9.58 the default is
+    // the first factory preset's trim, and the check failed on a bound
+    // nothing had changed. The floor is 1.6e-3 since 1.9.71 (MatrixRelease.h).
+    const double expectedFloor = 1.6e-3 * std::max (1.0, std::pow (10.0,
         acustra::factoryPresets.front().outputDecibels / 20.0));
     if (std::abs (limits.releaseSeconds - expectedSeconds) > 1.0e-12
         || std::abs (limits.silenceFloor - expectedFloor) > 1.0e-8)

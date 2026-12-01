@@ -14,20 +14,25 @@ namespace acustra::matrixrelease
 // Bridge, sympathetic strings and body), so that bound measures their ring
 // and not the release.
 // Measured at 48 kHz, block 64, 2.06 s after release (MatrixReleaseTests.cpp
-// repeats it on every preset and technique):
+// repeats it on every preset and technique), on 1.9.71:
 //
 //   sympathetic strings off   below -143 dBFS: the played strings are silent
-//   sympathetic strings on    up to -58.5 dBFS before Output (Jumbo Steel
-//                             Pick played with fingers), -62.1 as it ships
-//   note-offs lost            -42.9 dBFS or louder before Output
+//   sympathetic strings on    up to -63.7 dBFS before Output
+//   note-offs lost            -48.2 dBFS or louder before Output (Jumbo Steel
+//                             Pick)
 //
-// The matrix's shared -60 dBFS floor therefore sat inside the open strings'
-// ring. It passed through 1.9.35 only because that preset's Output trim was
-// -0.9 dB; 1.9.36 re-trimmed it to -0.1 dB, the engine under fingers stayed
-// byte-identical, and six Picking = 0 cases read -59.89 to -59.99 dBFS. The
-// floor here is -54 dBFS: 4.5 dB above the loudest ring before Output and
-// 11 dB under the quietest stuck chord.
-inline constexpr float silenceFloor = 2.0e-3f;
+// The matrix's shared -60 dBFS floor once sat inside the open strings' ring
+// (-58.5 dBFS before Output at 1.9.35, Jumbo Steel Pick played with
+// fingers): it passed through 1.9.35 only because that preset's Output trim
+// was -0.9 dB; 1.9.36 re-trimmed it to -0.1 dB, the engine under fingers
+// stayed byte-identical, and six Picking = 0 cases read -59.89 to -59.99
+// dBFS. From 1.9.36 the floor here was -54 dBFS, 4.5 dB above the loudest
+// ring and 11 dB under the quietest stuck chord (-42.9) as they were then.
+// By 1.9.70 the two had fallen to -64.0 and -46.5, and 1.9.71, its string
+// planes tuned alike, took the stuck chord to -48.2: its overtones no longer
+// swell back in the matrix's window, where 1.9.70's did. The floor is now
+// -55.9 dBFS, midway in decibels between them, 7.7 dB from each.
+inline constexpr float silenceFloor = 1.6e-3f;
 
 // Ordinary key-up keeps held-string physics through an inclusive 1/32-note
 // join window (7.5/BPM seconds; Docs/research/release-join-2026-10-05.md),

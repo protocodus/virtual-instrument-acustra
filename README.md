@@ -39,6 +39,32 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.71 — 2026-12-01 — the top strings' overtones no longer ring
+
+- From 1.9.9 a string's two planes sounded 0.75 cent apart, a size chosen
+  by ear so that held notes' 2nd-4th partials swell and fade as a recorded
+  guitar's do. On the top strings that slow beat held the 1-1.6 kHz
+  overtones near their attack level for half a second, dropped them into a
+  null about 1.5 s on and brought them back: the metallic ringing heard on
+  Jumbo Steel Pick. Both planes are now the stopped string's one length and
+  part only where the bridge parts them, as up to 1.9.8. On Jumbo Steel
+  Pick's E4-E5 those overtones now fall at 16 dB/s, where they fell at 12.5
+  (the Eastman's picked take: 19; released 1.3.3: 16).
+- Held notes carry 3-5 dB less at 1-1.6 kHz and 2-6 dB less at 1.6-3.2 kHz
+  from a quarter second to 1.25 s after each pick; strummed chords move by
+  1-2 dB while played and ring out 3-5 dB quieter at 1-1.3 kHz and 3-5 kHz.
+  Partials 2-4 again swell and fade less often than a recorded guitar's
+  (Known gaps).
+- Sessions. Without the beat the Pick read 0.15-0.65 LU quieter on the
+  microphones and 0.06-0.14 LU louder on the piezo, so every construction's
+  Pick cells are re-levelled to where 1.9.70 had them; Finger and Thumb are
+  unchanged. Six factory Output trims moved to keep each demo's loudness
+  (Dreadnought +1.7 dB, Parlor -5.6, Jumbo -4.9, Palm Muted -3.5, Open G
+  -0.7, Piezo -7.9); saved values recall as stored.
+- An A–B set went to the owner on 2026-12-01; this is its B, built under
+  the project's rule that the candidate ships unless the owner says
+  otherwise ([decisions](Docs/decisions.md)).
+
 ### 1.9.70 — 2026-12-01 — a flatter lower midrange
 
 - The measured body also pushes unusually hard around 500 Hz: its two modes
@@ -1191,9 +1217,8 @@ released instrument's note spectra. The released wave starts at rest at
 the bridge, where its rounded corner turns. A short noise burst carries release detail. Most of a steel
 pluck goes into the plane parallel to the top, which reaches the body through
 the saddle's measured rocking and gives partials their beating doublets; the
-normal plane sounds 0.75 cent under the parallel one, chosen by ear, so the
-2nd-4th partials swell and fade as a recorded guitar's do. Each loop is the
-stopped string's own length, on the equal-tempered pitch of its fret, so the
+two planes are tuned alike and part only where the bridge parts them. Each
+loop is the stopped string's own length, on the equal-tempered pitch of its fret, so the
 overtones follow the stiff-string law from there. Through the rocking the
 two planes form a pair of coupled modes a few cents apart, and where a
 partial meets a body mode the body pulls that partial alone, which is mostly
@@ -1616,11 +1641,14 @@ separates verified errors from accepted approximations.
   D string's 3rd is a wolf, one member gone in 0.45 s and the other ringing
   10 s, 22 cents apart (`Docs/research/coupled-tuning-2026-11-07.md`).
   A measured rocking admittance of a steel-string bridge would
-  say whether the split is that wide. The 0.75-cent split between the planes is chosen by ear, not
-  derived: what parts a real string's planes (the saddle's or nut's
-  sideways hold, the string's own asymmetry) is not modelled. It costs
-  fingered notes about 1.5 dB of their brightening with velocity
-  (Docs/decisions.md, 2026-10-30).
+  say whether the split is that wide. Beyond the bridge, what parts a real
+  string's planes (the saddle's or nut's sideways hold, the string's own
+  asymmetry) is not modelled, so partials 2-4 swell and fade less often
+  than a recorded flat-top's (9-28% of the reference bank's notes; 0-6% of
+  the model's when last read, at 1.9.7). The 0.75-cent split 1.9.9 to
+  1.9.70 added for it, chosen by ear, made the top strings' 1-1.6 kHz
+  overtones hold and beat, and 1.9.71 removed it (Docs/decisions.md,
+  2026-12-01).
 - The target of no 256-sample block above 10% of one core is not met. On
   the development machine at 48 kHz a held six-string chord takes 8-12% of a
   block, the block in which a six-note chord is first struck 35-40%, and a

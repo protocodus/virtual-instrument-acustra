@@ -5,6 +5,164 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-01 — the string's planes part only at the bridge again, 1.9.71 (the fault measured; an A–B set sent; not yet chosen by ear)
+
+**What was asked.** After 1.9.66 and 1.9.70 held the measured body's
+rocking and pushing to the anechoic flamencas', the owner still heard
+"metallic ringing overtones" on Jumbo Steel Pick (2026-12-01) and had asked
+for the cause rather than a cut.
+
+**What was measured.** Single notes, MIDI 55-76, velocity 91, through
+`acustra::Performer` at 48 kHz in 256-sample blocks with Jumbo Steel Pick's
+values, against the Eastman E1D's picked take (`BenchmarkOpenCorpora.py`'s
+corpus, the rows picked with a plectrum) and released 1.3.3's engine source
+(`rack-1.3.3f1-engine`) with the same values. Each partial was found in a
+1 s spectrum allowing for stiffness and tracked through both channels'
+power (4096-point Hann, hop 512, from the 2%-of-peak onset); its decay is
+the least-squares slope from 0.1 to 1.0 s over frames 10 dB above the local
+floor between partials. Median dB/s over the partials of E4-E5 (MIDI 64-76)
+in each band, 14-27 partials a cell:
+
+| | 1.0-1.6 kHz | 1.6-2.3 kHz | 2.3-3.2 kHz |
+| --- | ---: | ---: | ---: |
+| Eastman E1D, picked | 18.9 | 16.6 | 21.9 |
+| 1.3.3 | 16.3 | 17.8 | 24.3 |
+| 1.9.70 | 12.5 | 22.7 | 28.1 |
+| 1.9.70 without the split | 16.2 | 17.7 | 23.0 |
+
+A bisect over the 70 engine commits from 1.3.3 to 1.9.46 on that first
+column put the change at one commit, 1.9.9 (15.7 dB/s before it, 12.2
+after): the normal plane 0.75 cent under the parallel one, chosen by ear on
+2026-10-30 and never derived. At many pitches the two planes' paths partly
+cancel at the microphone, as 1.9.9's entry found ("it also lifts Jumbo
+Steel Pick's notes from C4 up by 2-4 dB over their first seconds"). An
+offset of 0.75 cent is 4.3e-4 of the frequency, a beat of 0.5-0.7 Hz at
+1.1-1.6 kHz, so from that partial cancellation an overtone swells as the
+planes drift into phase: it holds near its attack level for half a second,
+falls into a null about 1.5 s on and comes back. In dB from the attack, at
+0.5, 1.5 and 2 s:
+
+| | E5's 1319 Hz (H2) | D5's 1175 Hz (H2) | G4's 1176 Hz (H3) |
+| --- | --- | --- | --- |
+| 1.9.70 | -3.5, -35.0, -28.3 | -3.4, -21.3, -27.6 | -2.4, -21.6, -29.3 |
+| without the split | -6.8, -21.7, -28.4 | -7.2, -21.3, -27.3 | -6.7, -21.4, -27.9 |
+| 1.3.3 | -7.6, -22.8, -29.6 | -8.6, -26.1, -31.7 | -8.2, -25.2, -33.0 |
+
+Ruled out on the way, each by rendering with it changed: the body's
+conductance at the bridge (it takes a few dB/s at 1.2 kHz, and the four
+Shapes' medians are equal), inharmonicity (the fitted B of the model's
+notes broadly matches the recording's), the piezo, Shape, String Age, Touch,
+Pluck Position, Body, Width, the plectrum's edge radius and its release
+share (the 1.0-1.6 kHz median stays between 12.3 and 13.9 dB/s), and the
+string's lengthwise force (switched off, no line from 0.9 to 3.2 kHz moves
+by more than 0.3 dB).
+
+**The letters.** Not blind. A is 1.9.70 as pushed; B is 1.9.70 without the
+split, both built from one copy of the source with the same flags.
+Material: Jumbo Steel Pick as loaded, D4, G4, A4 and E5 picked at velocity
+91 and held 2.4 s each; scene 4 of the playing-styles demo (8.5 s); its
+factory demo phrase (10.7 s); and Dreadnought Steel as loaded, strummed C,
+F and E (9.5 s). Whole-file RMS of both channels matched to A: B +1.98 dB
+(notes), +0.10 (strum), +0.17 (demo), +0.03 (Dreadnought). The set was not
+committed.
+
+**What B does.** Each plane's loop is the stopped string's tuned length, so
+the planes part only where their bridge ports do, as in 1.3.3 and up to
+1.9.8. Nothing else in the engine changes: before level matching, on held
+notes the 1.0-1.6 kHz band falls 3-5 dB and 1.6-3.2 kHz 2-6 dB from 0.25 to
+1.25 s after each pick; in strums the difference stays within 1-2 dB while
+the hand plays and is 3-5 dB at 1-1.3 kHz and 3-5 kHz once the last chord
+rings out.
+
+**What it gives up.** The split was there so that partials 2-4 swell and
+fade as often as the reference bank's Shinyguitar's (9-28% of notes against
+0-6% with the bridge alone, at 1.9.7). That gap returns (README, Known
+gaps).
+
+**What it does not fix.** The brightness at the attack. The Pick at
+Position 18% sits 50 mm from the saddle (1.3.3's 0.40 of the Finger's
+distance), so the G and B strings' strongest overtones land at 1.2-1.6 kHz
+and the top strings' 1.13-1.6 kHz band carries 8 dB more of a note's first
+second than the Eastman's picked take, where the player picked at 141 mm;
+1.3.3 had the same. The owner chose against the Pick at 141 mm on
+2026-11-25. Even there the model's E4-E5 carry 6 dB too much at
+1.13-1.6 kHz and 5 dB too little at 400-566 Hz.
+
+**What the change needed.** Five suites failed on B as first built; each
+failure was read against 1.9.70 built with the same flags before anything
+was changed.
+
+- Two checks held the split itself. `Acustra.Engine`'s steady pitch read
+  every note 0.73-0.75 cent flat by design and added it back; it now reads
+  the nominal. `Acustra.ModalTuning` held the normal plane's loop 0.75 cent
+  under the parallel one's and longer; it now holds both on the nominal
+  with equal delays. Two more had made room for it. `Acustra.Engine`'s
+  Finger brightening with velocity excused C5 and F#5 from its 3 dB floor
+  from 1.9.9, when the split took their rise from 3.48 and 3.95 dB to 2.10
+  and 0.79. The test has changed since: 1.9.70 reads 14.7 and 13.7 dB with
+  the split and 1.9.71 16.3 and 14.4, so the excuse goes and the floor
+  holds every note again. `Acustra.ChorusRegression` takes back open G's
+  H8 (1568 Hz), retired at 1.9.9 because the split beat it at 0.68 Hz: on
+  1.9.70 it swings 3.3 to 7.4 dB across the window, the Pick deepest, and
+  on 1.9.71 0.08 to 0.29 dB, where its references were observed.
+- Three checks failed at single points that depend on where a stroke falls
+  on a slow beat, and 1.9.70 fails the same limits a step from where they
+  sat. `Acustra.RepeatedPluckRealism`'s detuned tremolo (128 strokes 0.13
+  of a period off a lock) read E4 2.03 stored and 1.58 radiated, late
+  against early, over limits of 2 and 1.5; across 200 offsets 1.9.70
+  breaks them at 11 (G2 at 0.30: 2.11 and 1.64) and 1.9.71 at 10, the
+  medians the same (1.22 on G2, 1.02 on E4). The pile-up it guards against,
+  the old projection's undamped near-node energy (2026-10-05), grows at
+  every offset, so it now holds the locked tremolo and the median of
+  nineteen offsets to the same limits and prints the worst.
+  `Acustra.StrummingRealism`'s largest rise between repeated equal-velocity
+  chords read 6.6 dB at 0.15 s, over its 6 dB, and under 5.5 at 0.14 and
+  0.16; 1.9.70 passes at 0.30 s and rises 6.4 at 0.29. Each case's largest
+  rise is now the median of its interval and 10 ms either side, under the
+  same 6 dB: 5.82 dB on 1.9.71, 5.67 on 1.9.70, the 95th percentile 2.63
+  and 2.71 under its 3.5. `Acustra.MatrixRelease` read a lost note-off on
+  Jumbo Steel Pick at -48.2 dBFS, 5.7 dB over the matrix's -54 dBFS floor
+  where it needs 6: without the split its overtones no longer swell back
+  inside the window. The floor and the two readings had drifted since 1.9.36
+  set it 4.5 dB over the open strings' ring and 11 dB under the stuck chord;
+  by 1.9.70 they read -64.0 and -46.5. The floor is now -55.9 dBFS
+  (`matrixrelease::silenceFloor`, 1.6e-3), midway between 1.9.71's -63.7
+  and -48.2, 7.7 dB from each. `Acustra.ParameterMatrixProtocol` expects
+  it, and the plug-in's full parameter matrix passes on it (332 cases at
+  every rate and block size, 2988 runs).
+- Construction loudness. Without the beat the Pick read 1.20-1.54 LU under
+  the default construction on the stereo microphones and 1.05-1.51 on the
+  mono, past the 0.90 the headroom rule gives it, and 0.76-0.84 LU under on
+  the piezo, short of it. `Tools/CalibrateConstructionLoudness.py` rewrote
+  only the Pick cells of `ConstructionLoudnessData.h`, from its own renders
+  under the native strum guards: +0.30 to +0.64 dB on the stereo
+  microphones, +0.15 to +0.61 on the mono and -0.06 to -0.14 on the piezo.
+  `--check` passes in full: every cell within 1 LU on every capture
+  (stereo -0.90..+0.55, mono -0.92..+0.57, piezo -0.90..+0.58), the Pick
+  given the full 0.90 everywhere, the native strums inside their 9 dB.
+- Six factory Output trims were re-pinned to keep each demo's BS.1770
+  integrated loudness where 1.9.65 had it, as 1.9.70's were: Dreadnought
+  +1.5 to +1.7 dB, Parlor -5.7 to -5.6, Jumbo -4.5 to -4.9, Palm Muted -3.4
+  to -3.5, Open G -0.8 to -0.7, Piezo -8.1 to -7.9; Mahogany Steel Thumb
+  (-5.4) and DADGAD (-6.6) stay. Every demo sits within 0.04 LU of 1.9.65
+  (0.06 of 1.9.70), and every normal Main median inside its 1.3.3 window
+  in `Acustra.OutputLevels` (Dreadnought 3.05 dB over 1.3.3's of 3.50,
+  DADGAD 2.08 of 2.25). The Rack's factory patches take them when its pin
+  advances.
+
+**What it licenses.** Removing the split (`normalPlaneLagPeriods`) and
+nothing else in the engine. The shipped engine plays the set's B again up
+to a level: on the held notes, at default construction gains, the residual
+is 144 dB under; on the three phrases, where the Pick cells' new gains and
+the new trims move the output stage's level, 52-53 dB under.
+
+**The outcome.** The set went to the owner with its key on 2026-12-01, and
+the owner has not chosen yet. Under the project's standing rule the
+candidate is taken unless the owner says otherwise, so B is built as
+1.9.71; it is committed and waits for the owner's word to push. If the
+owner prefers A, the split comes back in a later version, never by moving
+this one back.
+
 ## 2026-11-27 — a chord change played legato takes the hand, 1.9.69 (the fault measured; an A–B set sent; no letter chosen yet)
 
 **What is being decided.** Whether a key that is down always keeps its

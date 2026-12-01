@@ -256,8 +256,9 @@ struct AcustraEngineTestAccess
         e.process(l.data(), r.data(), int(l.size()));
         double f = 440 * std::exp2((note - 69.) / 12), omega = 2 * pi * f / e.sampleRate_;
         std::vector<C> roots;
-        // The +-1 cent seeds find the members the 0.75-cent plane split
-        // (1.9.9) leaves close together, which the wider seeds converged past.
+        // The +-1 cent seeds find members that sit close together, such as
+        // the two planes' where the bridge barely parts them, which the
+        // wider seeds converged past.
         for (double cents : {-24., -12., -4., -1., 1., 4., 12., 24.})
             for (double alpha : {.65, 3.5})
             {
@@ -326,19 +327,18 @@ struct AcustraEngineTestAccess
         // -8.2 cents; a centre further out than 10 is a body or a junction
         // that changed, not a string.
         valid &= std::isfinite(centre) && sumWeight > 0. && std::abs(centre) < 10.;
-        // The string itself is on pitch: its parallel plane's loop alone
-        // sits on the nominal, and the normal plane's below it by the split
-        // the owner chose by ear (normalPlaneLagPeriods, 0.75 cent, 1.9.9).
-        // This is the check 1.9.50's retune fails: there the loop alone
-        // carried the whole correction. The largest reading here is 0.026
-        // cent (E3 on the low E at 96 kHz).
+        // The string itself is on pitch: both planes are the stopped
+        // string's one length (configureVoice), so each plane's loop alone
+        // sits on the nominal. This is the check 1.9.50's retune fails:
+        // there the loop alone carried the whole correction. The largest
+        // reading here is 0.026 cent (E3 on the low E at 96 kHz).
         const auto& planes = e.voices_[st].loops;
         const double parallelAlone = aloneCents(planes[1], omega, e.sampleRate_),
                      normalAlone = aloneCents(planes[0], omega, e.sampleRate_);
         valid &= std::abs(parallelAlone) < 0.05
-            && std::abs(normalAlone - parallelAlone + 0.75) < 0.01;
-        valid &= planes[0].targetDelay > planes[1].targetDelay;
-        valid &= planes[0].currentDelay > planes[1].currentDelay;
+            && std::abs(normalAlone - parallelAlone) < 0.01;
+        valid &= planes[0].targetDelay == planes[1].targetDelay;
+        valid &= planes[0].currentDelay == planes[1].currentDelay;
         std::cout << "Modal tuning rate=" << e.sampleRate_ << " shape=" << int(e.parameters_.shape)
                   << " string=" << st << " note=" << note << " modes=" << roots.size()
                   << " centre=" << centre << " cents, dominant=" << dominantCents << " cents ("

@@ -308,24 +308,6 @@ constexpr float twoPi = 2.0f * pi;
 // within 2.8 dB/s, though the two planes' beat reads up to 4.7 dB/s slower
 // (Docs/research/string-hf-loss-2026-10-10.md). It is still an authored value.
 constexpr float stringRoundTripGain = 0.99915f;
-// A string's two planes do not sound at quite one pitch. On the reference
-// bank's Shinyguitar notes (a picked flat-top, 16 roots from E2 to C6 in four
-// layers) partials 2-4 swell and fade by more than 6 dB within two seconds,
-// over a quadratic decay, in 3-9%, 12-22% and 9-28% of notes; with only the
-// bridge to part the planes, Jumbo Steel Pick's and Dreadnought Steel's did
-// in 0-6%. What sets real planes apart (the saddle's or the nut's sideways
-// hold, the string's own asymmetry) is not identified, so the split is not
-// derived: 0.5, 0.75 and 1 cent were measured, 0.75 brings H3-H4 into the
-// recordings' range, and the owner chose it over the unsplit string by ear.
-// The normal plane takes it, lower, so the parallel one, which lasts and
-// which the tuning follows, keeps its pitch, and the onset glide falls toward
-// the recordings' (1 cent higher instead raised it). Aculele splits its nylon
-// planes by the owner's ear too (its Docs/decisions.md, 2026-10-29).
-// Tools/compare_reference_takes.py --beating (removed 2026-10-31 with the
-// reference bank; in Git history); Docs/decisions.md, 2026-10-30.
-// The lag is pure delay, a share of the period on top of the tuned loop, so
-// the loop's filters keep the compensation they were tuned with.
-constexpr float normalPlaneLagPeriods = 4.3331e-4f; // 2^(0.75/1200) - 1
 constexpr float noteDetuneRangeCents = 20.0f;
 // No two contacts on a string sound at quite the same pitch. A fretting
 // finger stops the string a little differently each time it presses: deeper
@@ -6880,7 +6862,6 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
     for (int polarisation = 0; polarisation < 2; ++polarisation)
     {
         auto& loop = voice.loops[static_cast<std::size_t>(polarisation)];
-        const float planeLag = polarisation == 0 ? normalPlaneLagPeriods / frequency : 0.0f;
         // The loop is the stopped string's own length and nothing else: a
         // fret is where it is whatever the body does there. Where a partial
         // meets a body mode the junction pulls that partial alone, as the
@@ -6888,9 +6869,17 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         // contact to land the fundamental's coupled pair on the nominal,
         // which moved every overtone with it: +9.3 cents on the low E's F#2,
         // -5.4 on its G3 (Docs/decisions.md, 2026-11-16).
-        const float planeDelay = rawDelay + planeLag * static_cast<float>(sampleRate_);
+        // Both planes take that one length and part only where their bridge
+        // ports do: nothing else that would set real planes apart (the
+        // saddle's or the nut's sideways hold, the string's own asymmetry)
+        // has been identified. From 1.9.9 to 1.9.70 the normal plane sat
+        // 0.75 cent lower, a size chosen by ear. Where the planes' paths
+        // partly cancel at the microphone that beat slowly, so the top
+        // strings' 1-1.6 kHz overtones held for half a second, fell into a
+        // null about 1.5 s on and came back: the metallic ring the owner
+        // heard on Jumbo Steel Pick (Docs/decisions.md, 2026-12-01).
         loop.configuredDelay = clamp(
-            planeDelay,
+            rawDelay,
             3.0f, static_cast<float>(activeDelaySamples() - 3));
         loop.targetDelay = voice.releaseFallDelay == 0.0f ? loop.configuredDelay
             : clamp(loop.configuredDelay + voice.releaseFallDelay,
@@ -6900,7 +6889,7 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         if (referenceTuning)
         {
             voice.referencePickDelay[static_cast<std::size_t>(polarisation)] = clamp(
-                referenceRawDelay + planeLag * 48000.0f,
+                referenceRawDelay,
                 3.0f, static_cast<float>(activeDelaySamples() - 3));
         }
         else if (clearDelay && !usePickReference)

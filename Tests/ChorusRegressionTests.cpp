@@ -72,24 +72,20 @@ HarmonicEnvelope observe(const std::vector<float>& audio, double rate,
 int main()
 {
     int failures = 0;
-    // References observed on 1.9.26 with this exact protocol (first on
-    // unchanged 8ea51f9; re-observed when 1.9.26 put E3 on the low E in
-    // tune, 10 cents up, and the earlier velocity-law and Thumb-release
-    // rescalings of the old references fell away with them). A six-decibel
-    // energy bracket prevents suppressing a harmonic to hide its beating,
-    // while allowing the requested pitch correction to move its comb level.
-    // Open G's H8 was a second fixture until 1.9.9, when the owner chose by
-    // ear to part the planes by 0.75 cent (normalPlaneLagPeriods) so that
-    // partials swell and fade as the recordings' do: it beats there at
-    // 0.68 Hz, 8-11 dB across this window, by design. E3's H5 stays: that
-    // split beats it at 0.36 Hz, which the window's straight decay absorbs.
-    // In tune, its H5 (824 Hz) sits a few cents under a dreadnought body
-    // mode that answers 19 dB down and beats it at 2 Hz, up to 1.7 dB
-    // across this window (1.9.26, the pair tuned on its loudness centre;
-    // 2.6 dB when it was tuned on its energy centre); the per-plane
-    // end-delay chorus this guards against beat it well beyond the 2 dB
-    // allowed. The Pick's references were re-observed on 1.9.42, which
-    // moved its hand from 60 mm to 141 mm from the saddle: the fifth
+    // References observed with this exact protocol. A six-decibel energy
+    // bracket prevents suppressing a harmonic to hide its beating, while
+    // allowing the requested pitch correction to move its comb level.
+    //
+    // E3's H5 on the low E, first observed on 1.9.26 (on unchanged 8ea51f9
+    // before that; re-observed when 1.9.26 put E3 in tune, 10 cents up, and
+    // the earlier velocity-law and Thumb-release rescalings of the old
+    // references fell away with them). In tune, its H5 (824 Hz) sits a few
+    // cents under a dreadnought body mode that answers 19 dB down and beats
+    // it at 2 Hz, up to 1.7 dB across this window (1.9.26, the pair tuned on
+    // its loudness centre; 2.6 dB when it was tuned on its energy centre);
+    // the per-plane end-delay chorus this guards against beat it well beyond
+    // the 2 dB allowed. The Pick's references were re-observed on 1.9.42,
+    // which moved its hand from 60 mm to 141 mm from the saddle: the fifth
     // partial's place on the pluck's comb moved with it, 7.5 dB up from
     // 0.000492141 and 0.000494366. All three were re-observed on 1.9.63,
     // which let the hand reach bridgeward of the soundhole's rim again and
@@ -97,18 +93,34 @@ int main()
     // bridgeward panel setting the fifth partial's place on the comb moved
     // 3.9 dB down under Finger, 6.1 dB up under Pick and 1.0 dB down under
     // Thumb.
-    constexpr double referenceAmplitude[2][3] {
-        { 0.000855174, 0.00236626, 0.000971067 },
-        { 0.000848562, 0.00227032, 0.000898072 }
+    //
+    // Open G's H8 (1568 Hz) was the second fixture until 1.9.9 parted the
+    // planes by 0.75 cent, chosen by ear: it then beat at 0.68 Hz, 3.3 to
+    // 7.4 dB across this window on 1.9.70 (the Pick deepest), which was the
+    // top strings' metallic ring the owner heard on Jumbo Steel Pick.
+    // 1.9.71 tunes the planes alike again (Docs/decisions.md, 2026-12-01)
+    // and the fixture returns, its references observed on 1.9.71, where it
+    // moves 0.08 to 0.29 dB.
+    struct Fixture
+    {
+        int string, fret, partial;
+        double referenceAmplitude[2][3];
     };
+    constexpr Fixture fixtures[] {
+        { 0, 12, 5, { { 0.000855174, 0.00236626, 0.000971067 },
+                      { 0.000848562, 0.00227032, 0.000898072 } } },
+        { 3, 0, 8, { { 0.000205387, 0.000512040, 0.000127202 },
+                     { 0.000193002, 0.000480158, 0.000122787 } } }
+    };
+    for (const auto& fixture : fixtures)
     for (const double rate : { 48000.0, 96000.0 })
     for (const auto technique : { acustra::PickingTechnique::Finger,
                                  acustra::PickingTechnique::Pick,
                                  acustra::PickingTechnique::Thumb })
     {
-        const int string = 0;
-        const int fret = 12;
-        const int partial = 5;
+        const int string = fixture.string;
+        const int fret = fixture.fret;
+        const int partial = fixture.partial;
         auto engine = std::make_unique<acustra::AcustraEngine>();
         acustra::EngineParameters parameters;
         parameters.picking = technique;
@@ -144,8 +156,8 @@ int main()
             std::cerr << "FAIL: upper partial acquired an audible beating envelope\n";
             ++failures;
         }
-        const double reference = referenceAmplitude[rate == 48000.0 ? 0 : 1]
-                                                   [static_cast<int>(technique)];
+        const double reference = fixture.referenceAmplitude[rate == 48000.0 ? 0 : 1]
+                                                           [static_cast<int>(technique)];
         if (!(envelope.meanAmplitude > 0.5 * reference
               && envelope.meanAmplitude < 2.0 * reference))
         {

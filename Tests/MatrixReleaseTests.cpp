@@ -85,7 +85,7 @@ int main()
     constexpr double floor = acustra::matrixrelease::silenceFloor;
     // The played strings alone are below -143 dBFS at the bound on every
     // preset and technique; 120 dB under full scale leaves that its margin
-    // and is still 66 dB under the floor.
+    // and is still 64 dB under the floor.
     constexpr double playedStringsSilent = 1.0e-6;
     const std::array<std::pair<PickingTechnique, const char*>, 3> techniques {{
         { PickingTechnique::Finger, "Finger" }, { PickingTechnique::Pick, "Pick" }, { PickingTechnique::Thumb, "Thumb" },
