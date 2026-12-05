@@ -54,7 +54,7 @@ manifest = {
     "compiler": subprocess.check_output([str(compiler), "--version"], text=True).splitlines()[0],
     "compiler_path": str(compiler.resolve()),
     "flags": ["-std=c++20", "-O3", "-DNDEBUG", "-fPIC", "-Wall", "-Wextra", "-Wpedantic"],
-    "namespace_definitions": ["acustra=acustra_baseline", "acustra=acustra_current"],
+    "namespace_definitions": ["acustra=acustra_baseline", "acustra=acustra_current", "protocodus=protocodus_baseline", "protocodus=protocodus_current"],
     "platform": platform.platform(),
     "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
     "harness_sha256": digest(build / "AudibleRealismBenchmark.cpp"),
@@ -73,10 +73,11 @@ PY
 "$compiler" "${flags[@]}" -c "$harness_source" -o "$benchmark_build/main.o"
 for version in baseline current; do
     if [[ $version == baseline ]]; then source_root=$baseline_root; else source_root=$current_root; fi
-    definitions=(-Dacustra=acustra_$version -DACUSTRA_REALISM_ADAPTER=$version)
-    "$compiler" "${flags[@]}" "${definitions[@]}" -I "$source_root/Source" -c "$harness_source" -o "$benchmark_build/$version-adapter.o"
-    "$compiler" "${flags[@]}" "${definitions[@]}" -I "$source_root/Source" -c "$source_root/Source/DSP/AcustraEngine.cpp" -o "$benchmark_build/$version-engine.o"
-    "$compiler" "${flags[@]}" "${definitions[@]}" -I "$source_root/Source" -c "$source_root/Source/DSP/AcustraPerformer.cpp" -o "$benchmark_build/$version-performer.o"
+    includes=(-I "$source_root/Source" -I "$source_root/External/ProtocodusDSP/Source")
+    definitions=(-Dacustra=acustra_$version -Dprotocodus=protocodus_$version -DACUSTRA_REALISM_ADAPTER=$version)
+    "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$harness_source" -o "$benchmark_build/$version-adapter.o"
+    "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$source_root/Source/DSP/AcustraEngine.cpp" -o "$benchmark_build/$version-engine.o"
+    "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$source_root/Source/DSP/AcustraPerformer.cpp" -o "$benchmark_build/$version-performer.o"
 done
 "$compiler" "${flags[@]}" "$benchmark_build/main.o" "$benchmark_build/baseline-adapter.o" \
     "$benchmark_build/baseline-engine.o" "$benchmark_build/baseline-performer.o" \

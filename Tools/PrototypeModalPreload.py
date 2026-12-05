@@ -14,7 +14,7 @@ it does not specify an acoustic pressure state.
 
 Requires NumPy and SciPy. From the repository root:
   mkdir -p build
-  c++ -std=c++20 -O2 -I Source Tools/ModalPreloadProbe.cpp -o build/ModalPreloadProbe
+  c++ -std=c++20 -O2 -I Source -I External/ProtocodusDSP/Source Tools/ModalPreloadProbe.cpp -o build/ModalPreloadProbe
   build/ModalPreloadProbe > build/modal-preload-coefficients.jsonl
   python3 Tools/PrototypeModalPreload.py \
     --coefficients build/modal-preload-coefficients.jsonl \

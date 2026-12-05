@@ -25,6 +25,7 @@ import sys
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
+from dsp_source_snapshot import copy_dsp_source
 
 import numpy as np
 
@@ -306,7 +307,7 @@ def main():
                     if p.is_file() and "SampleBank" not in p.relative_to(source).parts}
         before = input_hashes()
         frozen = output / f"{label}-source/Source/DSP"
-        shutil.copytree(source, frozen, ignore=shutil.ignore_patterns("SampleBank"))
+        copy_dsp_source(source, frozen, ignore=shutil.ignore_patterns("SampleBank"))
         after = input_hashes()
         copied = {str(p.relative_to(frozen)): sha(p) for p in sorted(frozen.rglob("*")) if p.is_file()}
         if before != after or before != copied:

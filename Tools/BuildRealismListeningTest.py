@@ -52,6 +52,15 @@ def revision_inputs(revision: str, source: Path, repository: Path) -> dict:
         if current != expected:
             raise ValueError(f"DSP source differs from commit: {name}")
         hashes[name] = hashlib.sha256(current).hexdigest()
+    dependency = "External/ProtocodusDSP"
+    if run(["git", "-C", str(repository), "ls-tree", revision, "--", dependency]).strip():
+        pin = run(["git", "-C", str(repository), "rev-parse", revision+":"+dependency]).strip()
+        header = "Source/ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
+        expected = subprocess.run(["git", "-C", str(repository/dependency), "show", pin+":"+header],
+                                  check=True, stdout=subprocess.PIPE).stdout
+        if (source/dependency/header).read_bytes() != expected:
+            raise ValueError(f"Room design differs from pinned DSP library: {pin}")
+        hashes[dependency+"/"+header] = hashlib.sha256(expected).hexdigest()
     return {"commit": revision, "source_sha256": hashes,
             "verification": "all DSP files byte-equal to the named Git commit; compiled directly for this render"}
 def loudness(path: Path) -> dict[str, float]:
@@ -162,6 +171,7 @@ def main() -> None:
         binary = out / f"render-{label}"
         source = source.resolve()
         command = [compiler, "-std=c++20", "-O3", "-DNDEBUG", "-I"+str(source/"Source"),
+            "-I"+str(source/"External/ProtocodusDSP/Source"),
             str(renderer_source), str(source/"Source/DSP/AcustraEngine.cpp"),
             str(source/"Source/DSP/AcustraPerformer.cpp"), "-o", str(binary)]
         run(command)

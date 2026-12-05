@@ -65,6 +65,8 @@ endif()
 
 include(CTest)
 
+add_subdirectory(External/ProtocodusDSP)
+
 add_library(AcustraDSP STATIC
     Source/DSP/AcustraEngine.cpp
     Source/DSP/AcustraEngine.h
@@ -83,6 +85,7 @@ if(NOT MSVC)
     add_library(AcustraDSPCxx17 OBJECT
         Source/DSP/AcustraEngine.cpp
         Source/DSP/AcustraPerformer.cpp)
+    target_link_libraries(AcustraDSPCxx17 PRIVATE Protocodus::DSP)
     target_include_directories(AcustraDSPCxx17
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     set_target_properties(AcustraDSPCxx17 PROPERTIES
@@ -98,6 +101,7 @@ if(NOT MSVC)
     endif()
 endif()
 
+target_link_libraries(AcustraDSP PUBLIC Protocodus::DSP)
 target_include_directories(AcustraDSP
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 target_compile_features(AcustraDSP PUBLIC cxx_std_20)
@@ -452,6 +456,7 @@ if(BUILD_TESTING)
     add_library(AcustraDSPExtendedCxx17 STATIC
         Source/DSP/AcustraEngine.cpp
         Source/DSP/AcustraPerformer.cpp)
+    target_link_libraries(AcustraDSPExtendedCxx17 PRIVATE Protocodus::DSP)
     target_include_directories(AcustraDSPExtendedCxx17
         PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     target_compile_definitions(AcustraDSPExtendedCxx17

@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from dsp_source_snapshot import CAPTURE_ROOM_HEADER, capture_room_header, copy_dsp_source
 import platform
 import shutil
 import subprocess
@@ -47,6 +48,9 @@ def inventory(root: Path) -> dict[str, str]:
             raise ValueError(f"snapshot must contain ordinary files, not symlink: {path}")
         if path.is_file():
             result[str(path.relative_to(root))] = digest(path)
+    header = capture_room_header(root)
+    if header is not None:
+        result[str(CAPTURE_ROOM_HEADER)] = digest(header)
     return result
 
 
@@ -100,7 +104,7 @@ def prepare(baseline: Path, candidate: Path, output: Path, compiler_name: str) -
         before = inventory(original)
         snapshot = output / "sources" / version / "DSP"
         snapshot.parent.mkdir(parents=True)
-        shutil.copytree(original, snapshot)
+        copy_dsp_source(original, snapshot)
         if inventory(snapshot) != before or inventory(original) != before:
             raise RuntimeError(f"{version} source changed while copying; preserved incomplete attempt")
         manifest["source_files_sha256"][version] = before

@@ -31,6 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
+          token: ${{ secrets.DSP_SUBMODULES_READ_TOKEN }}
           persist-credentials: false
 
       # The Python self-tests need numpy and scipy; configure fails rather
@@ -136,6 +138,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
+          token: ${{ secrets.DSP_SUBMODULES_READ_TOKEN }}
           persist-credentials: false
 
       - name: Set up Python for packaging
@@ -197,6 +201,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: recursive
+          token: ${{ secrets.DSP_SUBMODULES_READ_TOKEN }}
           persist-credentials: false
 
       - uses: actions/setup-python@v5

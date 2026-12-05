@@ -12,6 +12,7 @@ import subprocess
 import sys
 import wave
 from pathlib import Path
+from dsp_source_snapshot import copy_dsp_source
 
 import numpy as np
 
@@ -37,7 +38,7 @@ def main():
                 "sources": {}, "executable_sha256": {}, "pairs": []}
     for label, source in (("before", baseline), ("after", candidate)):
         frozen = output / f"{label}-source"
-        shutil.copytree(source / "Source/DSP", frozen / "Source/DSP",
+        copy_dsp_source(source / "Source/DSP", frozen / "Source/DSP",
                         ignore=shutil.ignore_patterns("SampleBank"))
         manifest["sources"][label] = {
             str(p.relative_to(frozen)): sha(p) for p in sorted(frozen.rglob("*")) if p.is_file()}

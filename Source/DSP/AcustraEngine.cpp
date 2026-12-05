@@ -1,4 +1,5 @@
 #include "AcustraEngine.h"
+#include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 #include "GaussianApertureData.h"
 #include "MeasuredBodyData.h"
 #if defined(ACUSTRA_MEASURED_BRIDGE_DATA_HEADER)
@@ -15801,54 +15802,10 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
 // their fixed group delay is taken out of the early and late input paths.
 namespace
 {
-struct RoomTap
-{
-    float milliseconds;
-    float left;
-    float right;
-};
-constexpr std::size_t roomTapTotal = 10;
-constexpr std::size_t roomLineTotal = 8;
-constexpr std::array<RoomTap, roomTapTotal> roomTaps { {
-    { 4.97f, 0.0973f, 0.0973f },  // floor
-    { 8.70f, 0.0542f, 0.0542f },  // wall behind the player
-    { 9.03f, 0.0406f, 0.0406f },  // ceiling
-    { 10.33f, 0.0408f, 0.0408f }, // floor, then the wall behind
-    { 12.52f, 0.0510f, 0.0207f }, // left wall
-    { 13.37f, 0.0342f, 0.0342f }, // wall behind the microphones
-    { 13.73f, 0.0395f, 0.0198f }, // floor, then the left wall
-    { 14.51f, 0.0279f, 0.0279f }, // floor, then the wall behind them
-    { 16.01f, 0.0165f, 0.0405f }, // right wall
-    { 16.99f, 0.0154f, 0.0335f }, // floor, then the right wall
-} };
-constexpr std::array<float, roomLineTotal> roomLineMilliseconds {
-    17.3f, 19.7f, 23.1f, 26.3f, 29.9f, 33.7f, 37.1f, 41.3f
-};
-// The late field's input passes four allpasses (Schroeder, JAES 10 (1962)
-// 219-223) at 0.65, so its echoes are dense from their start.
-constexpr std::array<float, 4> roomDiffuserMilliseconds { 5.3f, 3.7f, 2.3f, 1.3f };
-constexpr float roomDiffusion = 0.65f;
-constexpr float roomLowSeconds = 0.45f;
-constexpr float roomNyquistSeconds = 0.15f;
-constexpr double roomReferenceRate = 48000.0;
-constexpr double roomAbsorptionFrequency = 8000.0;
-constexpr float roomLateMilliseconds = 8.0f;
-// The late field's energy over the reflections' at the microphones.
-constexpr float roomLateShare = 1.5f;
-constexpr double roomMaximumRate = 64000.0;
-
-bool roomPrime(int value) noexcept
-{
-    if (value < 2)
-        return false;
-    for (int divisor = 2; divisor * divisor <= value; ++divisor)
-        if (value % divisor == 0)
-            return false;
-    return true;
-}
+using RoomDesign = protocodus::dsp::reverbs::AcousticCaptureRoomDesign;
 
 // The eight lines' Hadamard mix, in place, normalised to stay lossless.
-void roomHadamard(std::array<float, roomLineTotal>& values) noexcept
+void roomHadamard(std::array<float, RoomDesign::kLineCount>& values) noexcept
 {
     for (std::size_t span = 1; span < values.size(); span *= 2)
         for (std::size_t start = 0; start < values.size(); start += 2 * span)
@@ -15869,9 +15826,10 @@ void AcustraEngine::RoomAmbience::prepare(double hostRate,
 {
     directional = directionalReflections;
     rateConversion = correctedRateConversion;
-    static_assert(roomTapTotal == static_cast<std::size_t>(tapCount)
-                  && roomLineTotal == static_cast<std::size_t>(lineCount));
-    decimation = std::max(1, static_cast<int>(std::ceil(hostRate / roomMaximumRate)));
+    static_assert(tapCount == RoomDesign::kTapCount && lineCount == RoomDesign::kLineCount
+                  && lineCapacity == RoomDesign::kLineCapacity && earlyCapacity == RoomDesign::kEarlyCapacity
+                  && diffuserCapacity == RoomDesign::kDiffuserCapacity);
+    decimation = std::max(1, static_cast<int>(std::ceil(hostRate / RoomDesign::kMaximumRate)));
     inverseDecimation = 1.0f / static_cast<float>(decimation);
     const double rate = hostRate / decimation;
     const int conversionDelay = rateConversion && decimation > 1 ? converterOrder : 0;
@@ -15913,72 +15871,18 @@ void AcustraEngine::RoomAmbience::prepare(double hostRate,
                     = static_cast<float>(converterCoefficients[static_cast<std::size_t>(index)] / phaseSum);
         }
     }
-    // A fixed, gentle narrowing of the room below 150 Hz. Design at the
-    // host rate because the side is observed after reconstruction. This
-    // leaves the accepted room's feedback, diffusion and arrivals intact.
-    const double sideK = std::tan(piDouble * 150.0 / hostRate);
-    const double sideNorm = 1.0 / (1.0 + std::sqrt(2.0) * sideK + sideK * sideK);
-    sideHighpassCoefficients = { sideNorm, -2.0 * sideNorm, sideNorm,
-        2.0 * (sideK * sideK - 1.0) * sideNorm,
-        (1.0 - std::sqrt(2.0) * sideK + sideK * sideK) * sideNorm };
-    const auto samples = [rate] (float milliseconds)
-    {
-        return static_cast<int>(std::lround(static_cast<double>(milliseconds)
-                                            * 1.0e-3 * rate));
-    };
-    for (std::size_t tap = 0; tap < roomTaps.size(); ++tap)
-    {
-        tapDelays[tap] = std::clamp(samples(roomTaps[tap].milliseconds)
-                                      - conversionDelay, 1, earlyCapacity - 1);
-        tapLeft[tap] = roomTaps[tap].left;
-        tapRight[tap] = roomTaps[tap].right;
-    }
+    const RoomDesign design(hostRate, rate, conversionDelay, directional, rateConversion);
+    sideHighpassCoefficients = design.sideHighpassCoefficients;
+    tapDelays = design.tapDelays;
+    tapLeft = design.tapLeft;
+    tapRight = design.tapRight;
     if (directional)
     {
-        // Allen/Berkley image paths, with receiver cardioid D=(1+cos(theta))/2
-        // (Xu et al., 2023, eq. 9). Coordinates are metres: 5.2 x 4.1 x 2.7 m,
-        // source (2.3,1.5,.95), receivers (+/- .10,.32,0) from that source,
-        // both facing -Y. This is an explicit room/microphone arrangement,
-        // not an inferred guitar radiation pattern. Retain one coherent mid.
-        struct Image { double x, y, z, reflection; };
-        constexpr std::array<Image, roomTapTotal> images {{
-            { 2.3, 1.5, -0.95, 0.88 },
-            { 2.3, -1.5, 0.95, 0.80 },
-            { 2.3, 1.5, 4.45, 0.62 },
-            { 2.3, -1.5, -0.95, 0.88 * 0.80 },
-            { -2.3, 1.5, 0.95, 0.80 },
-            { 2.3, 6.7, 0.95, 0.75 },
-            { -2.3, 1.5, -0.95, 0.88 * 0.80 },
-            { 2.3, 6.7, -0.95, 0.88 * 0.75 },
-            { 8.1, 1.5, 0.95, 0.75 },
-            { 8.1, 1.5, -0.95, 0.88 * 0.75 },
-        }};
-        const double directDistance = std::sqrt(0.10 * 0.10 + 0.32 * 0.32);
-        const double directivity = 0.5 * (1.0 + 0.32 / directDistance);
-        for (std::size_t tap = 0; tap < images.size(); ++tap)
-            for (int channel = 0; channel < 2; ++channel)
-            {
-                const auto& source = images[tap];
-                const double dx = source.x - (channel == 0 ? 2.2 : 2.4);
-                const double dy = source.y - 1.82;
-                const double dz = source.z - 0.95;
-                const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-                const double delay = std::clamp((distance - directDistance) / 343.0
-                    * rate - conversionDelay, 2.0, static_cast<double>(earlyCapacity - 3));
-                auto& arrival = channel == 0 ? arrivalsLeft[tap] : arrivalsRight[tap];
-                const int integral = static_cast<int>(std::floor(delay));
-                const double fraction = delay - integral;
-                arrival.firstDelay = integral - 1;
-                arrival.weights = {
-                    static_cast<float>(-fraction * (1.0 - fraction) * (2.0 - fraction) / 6.0),
-                    static_cast<float>((1.0 + fraction) * (1.0 - fraction) * (2.0 - fraction) / 2.0),
-                    static_cast<float>((1.0 + fraction) * fraction * (2.0 - fraction) / 2.0),
-                    static_cast<float>(-(1.0 + fraction) * fraction * (1.0 - fraction) / 6.0)
-                };
-                auto& gain = channel == 0 ? tapLeft[tap] : tapRight[tap];
-                gain = static_cast<float>(source.reflection * directDistance / distance
-                    * (0.5 * (1.0 - dy / distance) / directivity));
-            }
+        for (std::size_t tap = 0; tap < arrivalsLeft.size(); ++tap)
+        {
+            arrivalsLeft[tap] = {design.arrivalsLeft[tap].firstDelay, design.arrivalsLeft[tap].weights};
+            arrivalsRight[tap] = {design.arrivalsRight[tap].firstDelay, design.arrivalsRight[tap].weights};
+        }
         for (int index = 0; index < arrivalCount; ++index)
         {
             const auto& arrival = index < tapCount
@@ -15991,81 +15895,14 @@ void AcustraEngine::RoomAmbience::prepare(double hostRate,
                     = arrival.weights[static_cast<std::size_t>(weight)];
         }
     }
-    lateDelay = std::clamp(samples(roomLateMilliseconds) - conversionDelay,
-                           1, earlyCapacity - 1);
-    longest = lateDelay;
-    for (std::size_t diffuser = 0; diffuser < diffuserLengths.size(); ++diffuser)
-    {
-        int length = std::clamp(samples(roomDiffuserMilliseconds[diffuser]), 2,
-                                diffuserCapacity - 1);
-        while (!roomPrime(length) && length < diffuserCapacity - 1)
-            ++length;
-        diffuserLengths[diffuser] = length;
-        longest += length;
-    }
-    for (std::size_t line = 0; line < lengths.size(); ++line)
-    {
-        // Each line a prime number of samples, so no two share a period.
-        int length = std::clamp(samples(roomLineMilliseconds[line]), 2,
-                                lineCapacity - 1);
-        while (!roomPrime(length) && length < lineCapacity - 1)
-            ++length;
-        lengths[line] = length;
-        longest = std::max(longest, length + lateDelay + diffuserLengths[0]
-                           + diffuserLengths[1] + diffuserLengths[2] + diffuserLengths[3]);
-        const double perLow = std::pow(10.0, -3.0 * length / (roomLowSeconds * rate));
-        double pole;
-        if (rate == roomReferenceRate)
-        {
-            // Keep the chosen reference room bit for bit, including its
-            // per-line decay spread and the normalisation measured below.
-            const double perHigh = std::pow(10.0,
-                -3.0 * length / (roomNyquistSeconds * rate));
-            pole = (perLow - perHigh) / (perLow + perHigh);
-        }
-        else
-        {
-            int referenceLength = static_cast<int>(std::lround(
-                static_cast<double>(roomLineMilliseconds[line])
-                    * 1.0e-3 * roomReferenceRate));
-            while (!roomPrime(referenceLength))
-                ++referenceLength;
-            const double referenceLow = std::pow(10.0,
-                -3.0 * referenceLength / (roomLowSeconds * roomReferenceRate));
-            const double referenceHigh = std::pow(10.0,
-                -3.0 * referenceLength / (roomNyquistSeconds * roomReferenceRate));
-            const double referencePole = (referenceLow - referenceHigh)
-                                      / (referenceLow + referenceHigh);
-            const double frequency = std::min(roomAbsorptionFrequency, 0.25 * rate);
-            const double referenceCosine = std::cos(2.0 * piDouble
-                * frequency / roomReferenceRate);
-            const double referenceMagnitude = referenceLow * (1.0 - referencePole)
-                / std::sqrt(1.0 - 2.0 * referencePole * referenceCosine
-                            + referencePole * referencePole);
-            // A line's attenuation is accumulated once per delay. Match
-            // its physical decay time, including prime rounding of both
-            // delays, rather than copying a gain per circulation.
-            const double periodRatio = (length / rate)
-                / (referenceLength / roomReferenceRate);
-            const double relativeMagnitude = std::pow(referenceMagnitude, periodRatio)
-                                           / perLow;
-            const double ratio = relativeMagnitude * relativeMagnitude;
-            const double cosine = std::cos(2.0 * piDouble * frequency / rate);
-            // ratio = (1-p)^2 / (1-2p*cos(w)+p^2). The smaller root
-            // below avoids subtracting nearly equal positive numbers.
-            const double a = 1.0 - ratio * cosine;
-            const double b = 1.0 - ratio;
-            pole = b / (a + std::sqrt(std::max(0.0, a * a - b * b)));
-        }
-        absorptionPole[line] = static_cast<float>(pole);
-        absorptionGain[line] = static_cast<float>(perLow * (1.0 - pole));
-    }
-    // The established 9 kHz room pole belongs to the room's own grid. The
-    // converter handles host-band anti-aliasing independently of that colour.
-    inputCoefficient = static_cast<float>(-std::expm1(-2.0 * piDouble * 9000.0
-        / (rateConversion ? rate : hostRate)));
-    earlyCoefficient = static_cast<float>(-std::expm1(-2.0 * piDouble
-                                                      * std::min(6500.0, 0.4 * rate) / rate));
+    lateDelay = design.lateDelay;
+    longest = design.longest;
+    diffuserLengths = design.diffuserLengths;
+    lengths = design.lengths;
+    absorptionPole = design.absorptionPole;
+    absorptionGain = design.absorptionGain;
+    inputCoefficient = design.inputCoefficient;
+    earlyCoefficient = design.earlyCoefficient;
     // Normalise: the reflections and the late field at their share, then
     // the whole room to unit energy gain for a signal weighted as a guitar's
     // is, its power falling above 1 kHz (a one-pole's): the room keeps its
@@ -16113,10 +15950,10 @@ void AcustraEngine::RoomAmbience::prepare(double hostRate,
         tapRight = savedRight;
         (pass == 0 ? earlyEnergy : lateEnergy) = energy;
     }
-    lateInput = static_cast<float>(std::sqrt(roomLateShare * earlyEnergy
+    lateInput = static_cast<float>(std::sqrt(RoomDesign::kLateShare * earlyEnergy
                                              / std::max(lateEnergy, 1.0e-30)));
     outputScale = static_cast<float>(std::sqrt(weightedEnergy / std::max(
-        earlyEnergy * (1.0 + roomLateShare), 1.0e-30)));
+        earlyEnergy * (1.0 + RoomDesign::kLateShare), 1.0e-30)));
     reset();
 }
 
@@ -16259,14 +16096,14 @@ void AcustraEngine::RoomAmbience::step(float input) noexcept
         auto& line = diffusers[diffuser];
         int& head = diffuserHeads[diffuser];
         const float stored = line[static_cast<std::size_t>(head)];
-        float written = late + roomDiffusion * stored;
+        float written = late + RoomDesign::kDiffusion * stored;
         if (exact::abs(written) < 1.0e-20f)
             written = 0.0f;
         line[static_cast<std::size_t>(head)] = written;
         head = head + 1 == diffuserLengths[diffuser] ? 0 : head + 1;
-        late = stored - roomDiffusion * written;
+        late = stored - RoomDesign::kDiffusion * written;
     }
-    std::array<float, roomLineTotal> outputs {};
+    std::array<float, RoomDesign::kLineCount> outputs {};
     float lateLeft = 0.0f;
     float lateRight = 0.0f;
     bool silent = input == 0.0f && late == 0.0f;

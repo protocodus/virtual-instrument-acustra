@@ -31,17 +31,18 @@ m={'complete':False,'baseline_source':str(baseline.resolve()),'current_source':s
    'compiler':subprocess.check_output([str(compiler),'--version'],text=True).splitlines()[0],
    'compiler_path':str(compiler.resolve()),'platform':platform.platform(),
    'flags':['-std=c++17','-O3','-DNDEBUG','-fPIC','-Wall','-Wextra','-Wpedantic','-Werror'],
-   'definitions':['acustra=acustra_baseline','acustra=acustra_current'],
+   'definitions':['acustra=acustra_baseline','acustra=acustra_current','protocodus=protocodus_baseline','protocodus=protocodus_current'],
    'comparison':'memcmp each Main L/R and requested Piezo sample; exact serialized public state words; no timing'}
 (build/'manifest.json').write_text(json.dumps(m,indent=2)+'\n')
 PY
 "$compiler" "${flags[@]}" -c "$build_root/CompareCpuOptimization.cpp" -o "$build_root/main.o"
 for version in baseline current; do
     if [[ $version == baseline ]]; then source_root=$baseline_root; else source_root=$current_root; fi
-    definitions=(-Dacustra=acustra_$version -DACUSTRA_PARITY_ADAPTER=$version)
-    "$compiler" "${flags[@]}" "${definitions[@]}" -I "$source_root/Source" -c "$build_root/CompareCpuOptimization.cpp" -o "$build_root/$version-adapter.o"
-    "$compiler" "${flags[@]}" "${definitions[@]}" -I "$source_root/Source" -c "$source_root/Source/DSP/AcustraEngine.cpp" -o "$build_root/$version-engine.o"
-    "$compiler" "${flags[@]}" "${definitions[@]}" -I "$source_root/Source" -c "$source_root/Source/DSP/AcustraPerformer.cpp" -o "$build_root/$version-performer.o"
+    includes=(-I "$source_root/Source" -I "$source_root/External/ProtocodusDSP/Source")
+    definitions=(-Dacustra=acustra_$version -Dprotocodus=protocodus_$version -DACUSTRA_PARITY_ADAPTER=$version)
+    "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$build_root/CompareCpuOptimization.cpp" -o "$build_root/$version-adapter.o"
+    "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$source_root/Source/DSP/AcustraEngine.cpp" -o "$build_root/$version-engine.o"
+    "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$source_root/Source/DSP/AcustraPerformer.cpp" -o "$build_root/$version-performer.o"
 done
 "$compiler" "${flags[@]}" "$build_root/main.o" "$build_root/baseline-adapter.o" "$build_root/baseline-engine.o" "$build_root/baseline-performer.o" "$build_root/current-adapter.o" "$build_root/current-engine.o" "$build_root/current-performer.o" -o "$build_root/AcustraCpuOptimizationComparison"
 python3 - "$build_root" <<'PY'
