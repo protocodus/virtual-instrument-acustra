@@ -1725,7 +1725,7 @@ separates verified errors from accepted approximations.
 
 ## Build
 
-Initialize the pinned DSP dependency with `git submodule update --init --recursive` before building. Build workflows use the `DSP_SUBMODULES_READ_TOKEN` Actions secret with read-only Contents access to this repository and `protocodus/dsp-shared-lib`.
+Initialize the pinned DSP dependency with `git submodule update --init --recursive` before building.
 
 The DSP core - the engine and the player (`Source/DSP/AcustraEngine.*` and
 `Source/DSP/AcustraPerformer.*`, the `AcustraDSP` library, which also builds
