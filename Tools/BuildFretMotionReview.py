@@ -42,7 +42,7 @@ def main():
                         ignore=shutil.ignore_patterns("SampleBank"))
         manifest["sources"][label] = {
             str(p.relative_to(frozen)): sha(p) for p in sorted(frozen.rglob("*")) if p.is_file()}
-        command = ["clang++", *flags, "-I" + str(frozen / "Source"),
+        command = ["clang++", *flags, "-I" + str(frozen / "Source"), "-I" + str(frozen / "Source/DSP"),
                    str(output / renderer.name),
                    str(frozen / "Source/DSP/AcustraEngine.cpp"),
                    str(frozen / "Source/DSP/AcustraPerformer.cpp"),

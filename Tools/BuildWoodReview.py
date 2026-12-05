@@ -54,7 +54,7 @@ def main():
         manifest["sources"][label] = {
             str(p.relative_to(frozen)): sha(p) for p in sorted(frozen.rglob("*")) if p.is_file()}
         executable = output / f"{label}-renderer"
-        subprocess.run(["clang++", *flags, "-I" + str(frozen / "Source"),
+        subprocess.run(["clang++", *flags, "-I" + str(frozen / "Source"), "-I" + str(frozen / "Source/DSP"),
                         str(output / renderer.name), str(frozen / "Source/DSP/AcustraEngine.cpp"),
                         str(frozen / "Source/DSP/AcustraPerformer.cpp"), "-o", str(executable)], check=True)
         manifest.setdefault("executable_sha256", {})[label] = sha(executable)

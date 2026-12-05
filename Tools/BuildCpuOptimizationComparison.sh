@@ -38,7 +38,7 @@ PY
 "$compiler" "${flags[@]}" -c "$build_root/CompareCpuOptimization.cpp" -o "$build_root/main.o"
 for version in baseline current; do
     if [[ $version == baseline ]]; then source_root=$baseline_root; else source_root=$current_root; fi
-    includes=(-I "$source_root/Source" -I "$source_root/External/ProtocodusDSP/Source")
+    includes=(-I "$source_root/Source" -I "$source_root/Source/DSP" -I "$source_root/External/ProtocodusDSP/Source")
     definitions=(-Dacustra=acustra_$version -Dprotocodus=protocodus_$version -DACUSTRA_PARITY_ADAPTER=$version)
     "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$build_root/CompareCpuOptimization.cpp" -o "$build_root/$version-adapter.o"
     "$compiler" "${flags[@]}" "${definitions[@]}" "${includes[@]}" -c "$source_root/Source/DSP/AcustraEngine.cpp" -o "$build_root/$version-engine.o"

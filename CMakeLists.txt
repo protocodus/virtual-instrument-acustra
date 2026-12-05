@@ -72,7 +72,6 @@ add_library(AcustraDSP STATIC
     Source/DSP/AcustraEngine.h
     Source/DSP/CaptureVoicingData.h
     Source/DSP/MicrophoneBalanceData.h
-    Source/DSP/PiezoBlampTable.h
     Source/DSP/AcustraPerformer.cpp
     Source/DSP/AcustraPerformer.h
     Source/DSP/AcustraPresets.h)

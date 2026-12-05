@@ -1,26 +1,38 @@
-"""Preserve the engine's pinned room DSP when freezing sources for an audio comparison."""
+"""Freeze the engine and the ProtocodusDSP headers it actually includes."""
 from pathlib import Path
+import re
 import shutil
 
 
-CAPTURE_ROOM_HEADER = Path("ProtocodusDSP/Reverbs/AcousticCaptureRoom.h")
-
-
-def capture_room_header(source: Path):
-    # Replays accept both full checkouts and self-contained DSP snapshots.
-    bundled = source / CAPTURE_ROOM_HEADER
-    if bundled.is_file():
-        return bundled
-    if any(CAPTURE_ROOM_HEADER.as_posix() in (source / name).read_text()
-           for name in ("AcustraEngine.h", "AcustraEngine.cpp")):
-        return source.parent.parent / "External/ProtocodusDSP/Source" / CAPTURE_ROOM_HEADER
-    return None
+def shared_headers(source: Path) -> dict[Path, Path]:
+    # Full checkouts pin the library separately. Standalone snapshots carry it inline.
+    source = source.resolve()
+    library = source
+    if not (source / "ProtocodusDSP").is_dir():
+        library = source.parent.parent / "External/ProtocodusDSP/Source"
+    quoted_include = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.MULTILINE)
+    pending = list(source.glob("*.h")) + list(source.glob("*.cpp"))
+    headers = {}
+    while pending:
+        path = pending.pop()
+        for include in quoted_include.findall(path.read_text()):
+            if include.startswith("ProtocodusDSP/"):
+                header = library / include
+            elif path.is_relative_to(library / "ProtocodusDSP"):
+                header = (path.parent / include).resolve()
+            else:
+                continue
+            relative = header.relative_to(library)
+            if relative not in headers:
+                headers[relative] = header
+                pending.append(header)
+    return headers
 
 
 def copy_dsp_source(source: Path, destination: Path, **options) -> None:
     shutil.copytree(source, destination, **options)
-    header = capture_room_header(source)
-    copied = destination / CAPTURE_ROOM_HEADER
-    if header is not None and not copied.exists():
-        copied.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(header, copied)
+    for relative, header in shared_headers(source).items():
+        target = destination / relative
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(header, target)

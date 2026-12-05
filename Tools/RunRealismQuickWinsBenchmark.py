@@ -21,7 +21,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from dsp_source_snapshot import CAPTURE_ROOM_HEADER, capture_room_header, copy_dsp_source
+from dsp_source_snapshot import copy_dsp_source, shared_headers
 import platform
 import shutil
 import subprocess
@@ -48,9 +48,8 @@ def inventory(root: Path) -> dict[str, str]:
             raise ValueError(f"snapshot must contain ordinary files, not symlink: {path}")
         if path.is_file():
             result[str(path.relative_to(root))] = digest(path)
-    header = capture_room_header(root)
-    if header is not None:
-        result[str(CAPTURE_ROOM_HEADER)] = digest(header)
+    for relative, header in shared_headers(root).items():
+        result[str(relative)] = digest(header)
     return result
 
 
@@ -111,7 +110,7 @@ def prepare(baseline: Path, candidate: Path, output: Path, compiler_name: str) -
     write_json(output / "manifest.json", manifest)
     for version in VERSIONS:
         source = output / "sources" / version / "DSP"
-        command = [compiler, *FLAGS, "-I", str(source.parent), str(output / harness.name),
+        command = [compiler, *FLAGS, "-I", str(source.parent), "-I", str(source), str(output / harness.name),
                    str(source / "AcustraEngine.cpp"), str(source / "AcustraPerformer.cpp"),
                    "-o", str(output / f"benchmark-{version}")]
         manifest["compile_commands"][version] = command
