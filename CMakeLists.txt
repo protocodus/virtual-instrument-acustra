@@ -455,7 +455,7 @@ if(BUILD_TESTING)
     add_library(AcustraDSPExtendedCxx17 STATIC
         Source/DSP/AcustraEngine.cpp
         Source/DSP/AcustraPerformer.cpp)
-    target_link_libraries(AcustraDSPExtendedCxx17 PRIVATE Protocodus::DSP)
+    target_link_libraries(AcustraDSPExtendedCxx17 PUBLIC Protocodus::DSP)
     target_include_directories(AcustraDSPExtendedCxx17
         PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     target_compile_definitions(AcustraDSPExtendedCxx17
