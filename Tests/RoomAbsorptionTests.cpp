@@ -12,6 +12,9 @@
 #include <memory>
 #include <string>
 
+#include "AcousticCaptureRoomTestAccess.h"
+using RoomAccess = protocodus::dsp::reverbs::AcousticCaptureRoomTestAccess;
+
 namespace acustra
 {
 struct AcustraEngineTestAccess
@@ -70,9 +73,9 @@ int main()
         const double pole = (low - high) / (low + high);
         referencePole[line] = static_cast<float>(pole);
         referenceGain[line] = static_cast<float>(low * (1.0 - pole));
-        expect(reference->lengths[line] == referenceLengths[line]
-                   && reference->absorptionPole[line] == referencePole[line]
-                   && reference->absorptionGain[line] == referenceGain[line],
+        expect(RoomAccess::lengths(*reference)[line] == referenceLengths[line]
+                   && RoomAccess::absorptionPole(*reference)[line] == referencePole[line]
+                   && RoomAccess::absorptionGain(*reference)[line] == referenceGain[line],
                "48 kHz reference line changed: " + std::to_string(line));
     }
 
@@ -90,14 +93,14 @@ int main()
         const double frequency = std::min(8000.0, 0.25 * rate);
         for (std::size_t line = 0; line < referenceLengths.size(); ++line)
         {
-            const double gain = room->absorptionGain[line];
-            const double pole = room->absorptionPole[line];
+            const double gain = RoomAccess::absorptionGain(*room)[line];
+            const double pole = RoomAccess::absorptionPole(*room)[line];
             const double dc = magnitude(gain, pole, 0.0, rate);
             expect(std::isfinite(gain) && std::isfinite(pole)
                        && pole >= 0.0 && pole < 1.0 && dc > 0.0 && dc < 1.0,
                    "absorption is not passive at " + std::to_string(hostRate));
-            const double low = decay(gain, pole, room->lengths[line], 0.0, rate);
-            const double high = decay(gain, pole, room->lengths[line], frequency, rate);
+            const double low = decay(gain, pole, RoomAccess::lengths(*room)[line], 0.0, rate);
+            const double high = decay(gain, pole, RoomAccess::lengths(*room)[line], frequency, rate);
             const double target = decay(referenceGain[line], referencePole[line],
                 referenceLengths[line], frequency, 48000.0);
             worstLow = std::max(worstLow, std::abs(low / 0.45f - 1.0));

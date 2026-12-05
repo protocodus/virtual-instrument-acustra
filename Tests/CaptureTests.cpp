@@ -5,6 +5,7 @@
 // microphones and their capture voicing (2026-10-01). The chain against
 // its circuit simulation is Tests/PiezoCircuitTests.cpp; the level match to
 // the microphones is Tools/CalibratePiezo.py.
+#include "../External/ProtocodusDSP/Tests/PiezoPreampTestAccess.h"
 #include "DSP/AcustraEngine.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@ namespace acustra
 {
 struct AcustraEngineTestAccess
 {
+    using Preamp = protocodus::dsp::circuits::PiezoPreampTestAccess;
     using Design = AcustraEngine::PiezoDesign;
     static float chain(AcustraEngine& engine, float force)
     {
@@ -33,12 +35,12 @@ struct AcustraEngineTestAccess
         return engine.piezoNewtonsPerUnit_;
     }
     // U1B's clipped output, seven samples behind the drive the probe shows.
-    static double gainStage(const AcustraEngine& engine) { return engine.piezoLastStage_; }
+    static double gainStage(const AcustraEngine& engine) { return Preamp::LastStage(engine.piezoPreamp_); }
     // U1B's drive before U1A's input-range/diode knees, the same continuous
     // corner source that renderPiezo retains in its four-sample history.
-    static double freeDrive(const AcustraEngine& engine) { return engine.piezoDrive_[3]; }
-    static double inputClamp(const AcustraEngine& engine) { return engine.piezoLastClamp_; }
-    static double follower(const AcustraEngine& engine) { return engine.piezoLastBuffer_; }
+    static double freeDrive(const AcustraEngine& engine) { return Preamp::FreeDrive(engine.piezoPreamp_); }
+    static double inputClamp(const AcustraEngine& engine) { return Preamp::InputClamp(engine.piezoPreamp_); }
+    static double follower(const AcustraEngine& engine) { return Preamp::LastBuffer(engine.piezoPreamp_); }
     static void setWeights(AcustraEngine& engine,
                            const std::array<float, 6>& weights)
     {
@@ -69,20 +71,18 @@ struct AcustraEngineTestAccess
     {
         return engine.lastPiezoForce_;
     }
+    static std::vector<double> pickupHistory(const AcustraEngine& engine)
+    {
+        auto state = Preamp::States(engine.piezoPreamp_);
+        state.insert(state.end(), engine.piezoSaddleInput_.begin(), engine.piezoSaddleInput_.end());
+        state.insert(state.end(), engine.piezoSaddleOutput_.begin(), engine.piezoSaddleOutput_.end());
+        return state;
+    }
     static std::vector<double> chainState(const AcustraEngine& engine)
     {
-        std::vector<double> state { engine.piezoFrontW_, engine.piezoFrontC2_,
-            engine.piezoLastOpen_, engine.piezoLastClamp_, engine.piezoC3_,
-            engine.piezoC4_, engine.piezoC5_, engine.piezoLastBuffer_,
-            engine.piezoLastStage_, engine.piezoOutputVolts_,
-            engine.piezoTrim_, engine.lastPiezoWave_, engine.lastPiezoForce_,
-            engine.lastPiezoVoltage_ };
-        for (float value : engine.piezoSaddleInput_)
-            state.push_back(value);
-        for (float value : engine.piezoSaddleOutput_)
-            state.push_back(value);
-        state.insert(state.end(), engine.piezoDrive_.begin(), engine.piezoDrive_.end());
-        state.insert(state.end(), engine.piezoStage_.begin(), engine.piezoStage_.end());
+        auto state = pickupHistory(engine);
+        state.insert(state.end(), { engine.piezoTrim_, engine.lastPiezoWave_, engine.lastPiezoForce_,
+                                    engine.getLastPiezoVoltage() });
         state.insert(state.end(), engine.piezoForceDerivative_.history.begin(),
                      engine.piezoForceDerivative_.history.end());
         state.push_back(static_cast<double>(engine.piezoForceDerivative_.index));
@@ -744,11 +744,8 @@ void testPiezoSilence()
         const double seconds = static_cast<double>(lastNonzero + 1) / rate;
         expect(seconds <= 5.0, "piezo chain took " + std::to_string(seconds)
                                    + " s to reach exact silence at " + std::to_string(rate));
-        const auto state = Access::chainState(*engine);
-        for (std::size_t index = 0; index < 10; ++index)
-            expect(state[index] == 0.0, "piezo chain kept state after reaching silence");
-        for (std::size_t index = 14; index < state.size() - 11; ++index)
-            expect(state[index] == 0.0, "piezo chain kept state after reaching silence");
+        for (double value : Access::pickupHistory(*engine))
+            expect(value == 0.0, "piezo chain kept state after reaching silence");
         std::cout << "Piezo chain silent " << seconds << " s after its hardest moment at "
                   << rate << " Hz\n";
     }

@@ -65,12 +65,13 @@ endif()
 
 include(CTest)
 
+add_subdirectory(External/ProtocodusDSP)
+
 add_library(AcustraDSP STATIC
     Source/DSP/AcustraEngine.cpp
     Source/DSP/AcustraEngine.h
     Source/DSP/CaptureVoicingData.h
     Source/DSP/MicrophoneBalanceData.h
-    Source/DSP/PiezoBlampTable.h
     Source/DSP/AcustraPerformer.cpp
     Source/DSP/AcustraPerformer.h
     Source/DSP/AcustraPresets.h)
@@ -83,6 +84,7 @@ if(NOT MSVC)
     add_library(AcustraDSPCxx17 OBJECT
         Source/DSP/AcustraEngine.cpp
         Source/DSP/AcustraPerformer.cpp)
+    target_link_libraries(AcustraDSPCxx17 PRIVATE Protocodus::DSP)
     target_include_directories(AcustraDSPCxx17
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     set_target_properties(AcustraDSPCxx17 PROPERTIES
@@ -98,6 +100,7 @@ if(NOT MSVC)
     endif()
 endif()
 
+target_link_libraries(AcustraDSP PUBLIC Protocodus::DSP)
 target_include_directories(AcustraDSP
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 target_compile_features(AcustraDSP PUBLIC cxx_std_20)
@@ -452,6 +455,7 @@ if(BUILD_TESTING)
     add_library(AcustraDSPExtendedCxx17 STATIC
         Source/DSP/AcustraEngine.cpp
         Source/DSP/AcustraPerformer.cpp)
+    target_link_libraries(AcustraDSPExtendedCxx17 PUBLIC Protocodus::DSP)
     target_include_directories(AcustraDSPExtendedCxx17
         PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     target_compile_definitions(AcustraDSPExtendedCxx17
@@ -1150,7 +1154,9 @@ if(BUILD_TESTING)
     target_link_libraries(AcustraStrummingRealismTests PRIVATE AcustraDSP Threads::Threads)
     set_target_properties(AcustraStrummingRealismTests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME Acustra.StrummingRealism COMMAND AcustraStrummingRealismTests)
-    set_tests_properties(Acustra.StrummingRealism PROPERTIES TIMEOUT 60)
+    # Each stroke case renders three intervals for its median. The Windows
+    # runner needs more than a minute to exercise the full audio matrix.
+    set_tests_properties(Acustra.StrummingRealism PROPERTIES TIMEOUT 180)
 endif()
 
 # Recording-guided realism regression 9.
