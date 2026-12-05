@@ -235,6 +235,14 @@ sanitizers); CI selects tiers with `ctest -L`. `-DACUSTRA_ENABLE_SANITIZERS=ON`
 aumu Acu1 Acst 0x41435354` runs the host validators on a plug-in build.
 Select targets and an anchored test expression for the affected behavior.
 Choose parallelism for available memory; `ctest -N` lists registered tests.
+
+Pull requests run a five-minute GitHub Actions job on each of two runners in
+parallel. Linux checks packaging identities, compiles the Rack C++17 engine
+and runs selected sanitized DSP contracts. macOS builds the native JUCE
+processor and checks host tempo and note release. Every push to `main`
+runs the full CI suite, including Windows, the universal macOS build and
+the sanitized parameter matrix. To run it on a branch before merging, select
+that branch under **Actions → CI → Run workflow**.
 On non-MSVC builds, also build `AcustraDSPCxx17` for DSP/Performer changes.
 
 Useful CTest suites (executable targets are declared in `CMakeLists.txt`):
