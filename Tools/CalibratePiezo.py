@@ -64,7 +64,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import MeasureMaterialLoudness as loudness  # noqa: E402
 
 RATE = loudness.RATE
-ENGINE_HEADER = Path(__file__).resolve().parent.parent / "Source/DSP/AcustraEngine.h"
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE_HEADER = ROOT / "Source/DSP/AcustraEngine.h"
+PREAMP_HEADER = ROOT / "External/ProtocodusDSP/Source/ProtocodusDSP/Circuits/PiezoPreamp.h"
 RATE_48K = 48000.0                 # the force unit is per 48 kHz sample
 OPEN_CIRCUIT_RANGE = (0.7, 2.5)    # V; Zollner ch.6 section 6.7 gives 1-2 V
 PIEZO_VOLTS_PER_NEWTON = 0.2       # Zollner ch.6, a bridge piezo's sensitivity
@@ -77,14 +79,15 @@ STEEL_FINGER_DISTANCE = (0.045 + 0.135 * 0.28) * 1.8 * 0.648
 
 def built_design() -> dict:
     """The PiezoDesign values the engine was last built with."""
-    text = ENGINE_HEADER.read_text()
     values = {}
-    for name, kind in (("trim", "float"), ("railHigh", "double"), ("railLow", "double"),
-                       ("commonModeLimit", "double")):
-        match = re.search(rf"static constexpr {kind} {name} = ([0-9.eE+-]+)f?;", text)
-        if not match:
-            raise SystemExit(f"PiezoDesign::{name} not found in {ENGINE_HEADER}")
-        values[name] = float(match.group(1))
+    for header, kind, names in ((ENGINE_HEADER, "float", ("trim",)),
+                                (PREAMP_HEADER, "double", ("railHigh", "railLow", "commonModeLimit"))):
+        text = header.read_text()
+        for name in names:
+            match = re.search(rf"static constexpr {kind} {name} = ([0-9.eE+-]+)f?;", text)
+            if not match:
+                raise SystemExit(f"PiezoDesign::{name} not found in {header}")
+            values[name] = float(match.group(1))
     return values
 
 
