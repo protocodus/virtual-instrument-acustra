@@ -20,7 +20,7 @@ and are never committed.
 ```sh
 # from the repository root; <rack> is a reason-rack-extensions checkout, <w> a work directory
 python3 Tools/promo/repertoire.py <w>/out > <w>/parts.tsv    # <part>.mid, patch, tempo
-g++ -std=c++17 -O3 -DNDEBUG -I <rack>/Examples/Acustra Tools/promo/SongRender.cpp \
+g++ -std=c++17 -O3 -DNDEBUG -I <rack>/Examples/Acustra -I External/ProtocodusDSP/Source Tools/promo/SongRender.cpp \
     Source/DSP/AcustraEngine.cpp Source/DSP/AcustraPerformer.cpp -o <w>/SongRender
 cd <w>
 while IFS=$'\t' read mid patch tempo; do
