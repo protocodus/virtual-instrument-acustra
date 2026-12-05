@@ -33,6 +33,7 @@ done
 mkdir -p -- "$benchmark_build"
 cp -- "$harness_source" "$benchmark_build/AudibleRealismBenchmark.cpp"
 cp -- "${BASH_SOURCE[0]}" "$benchmark_build/BuildAudibleRealismBenchmark.sh"
+cp -- "$script_directory/dsp_source_snapshot.py" "$benchmark_build/dsp_source_snapshot.py"
 harness_source=$benchmark_build/AudibleRealismBenchmark.cpp
 
 python3 - "$baseline_root" "$current_root" "$benchmark_build" "$compiler" <<'PY'
@@ -45,11 +46,10 @@ import subprocess
 import sys
 
 baseline, current, build, compiler = map(Path, sys.argv[1:])
+sys.path.insert(0, str(build))
+from dsp_source_snapshot import dsp_file_hashes
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-def tree(root):
-    return {str(path.relative_to(root)): digest(path)
-            for path in sorted((root / "Source" / "DSP").rglob("*")) if path.is_file()}
 manifest = {
     "compiler": subprocess.check_output([str(compiler), "--version"], text=True).splitlines()[0],
     "compiler_path": str(compiler.resolve()),
@@ -59,8 +59,9 @@ manifest = {
     "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
     "harness_sha256": digest(build / "AudibleRealismBenchmark.cpp"),
     "build_script_sha256": digest(build / "BuildAudibleRealismBenchmark.sh"),
+    "snapshot_helper_sha256": digest(build / "dsp_source_snapshot.py"),
     "baseline_source": str(baseline.resolve()), "current_source": str(current.resolve()),
-    "baseline_files_sha256": tree(baseline), "current_files_sha256": tree(current),
+    "baseline_files_sha256": dsp_file_hashes(baseline), "current_files_sha256": dsp_file_hashes(current),
     "complete": False,
 }
 cpuinfo = Path("/proc/cpuinfo")
@@ -91,18 +92,21 @@ from pathlib import Path
 import sys
 
 build = Path(sys.argv[1])
+sys.path.insert(0, str(build))
+from dsp_source_snapshot import dsp_file_hashes
 manifest_path = build / "manifest.json"
 manifest = json.loads(manifest_path.read_text())
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 for version in ("baseline", "current"):
     root = Path(manifest[f"{version}_source"])
-    actual = {str(path.relative_to(root)): digest(path)
-              for path in sorted((root / "Source" / "DSP").rglob("*")) if path.is_file()}
+    actual = dsp_file_hashes(root)
     if actual != manifest[f"{version}_files_sha256"]:
         raise SystemExit(f"{version} source changed during compilation; freeze again and rebuild")
 if digest(build / "AudibleRealismBenchmark.cpp") != manifest["harness_sha256"]:
     raise SystemExit("frozen harness changed during compilation")
+if digest(build / "dsp_source_snapshot.py") != manifest["snapshot_helper_sha256"]:
+    raise SystemExit("frozen snapshot helper changed during compilation")
 manifest["executable_sha256"] = digest(build / "AcustraAudibleRealismBenchmark")
 manifest["complete"] = True
 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")

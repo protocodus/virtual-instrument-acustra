@@ -19,14 +19,16 @@ mkdir -p -- "$build_root"
 cp -- "$script_directory/CompareCpuOptimization.cpp" "$build_root/CompareCpuOptimization.cpp"
 cp -- "$script_directory/../Tests/PerformanceBattery.h" "$build_root/PerformanceBattery.h"
 cp -- "${BASH_SOURCE[0]}" "$build_root/BuildCpuOptimizationComparison.sh"
+cp -- "$script_directory/dsp_source_snapshot.py" "$build_root/dsp_source_snapshot.py"
 python3 - "$baseline_root" "$current_root" "$build_root" "$compiler" <<'PY'
 from pathlib import Path
 import hashlib, json, platform, subprocess, sys
 baseline,current,build,compiler=map(Path,sys.argv[1:])
+sys.path.insert(0,str(build))
+from dsp_source_snapshot import dsp_file_hashes
 def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
-def tree(root):return {str(p.relative_to(root)):digest(p) for p in sorted((root/'Source'/'DSP').rglob('*')) if p.is_file()}
 m={'complete':False,'baseline_source':str(baseline.resolve()),'current_source':str(current.resolve()),
-   'baseline_files_sha256':tree(baseline),'current_files_sha256':tree(current),
+   'baseline_files_sha256':dsp_file_hashes(baseline),'current_files_sha256':dsp_file_hashes(current),
    'tool_files_sha256':{p.name:digest(p) for p in build.iterdir() if p.is_file()},
    'compiler':subprocess.check_output([str(compiler),'--version'],text=True).splitlines()[0],
    'compiler_path':str(compiler.resolve()),'platform':platform.platform(),
@@ -49,10 +51,12 @@ python3 - "$build_root" <<'PY'
 from pathlib import Path
 import hashlib,json,sys
 build=Path(sys.argv[1]); manifest=build/'manifest.json'; m=json.loads(manifest.read_text())
+sys.path.insert(0,str(build))
+from dsp_source_snapshot import dsp_file_hashes
 def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 for version in ('baseline','current'):
     root=Path(m[f'{version}_source'])
-    actual={str(p.relative_to(root)):digest(p) for p in sorted((root/'Source'/'DSP').rglob('*')) if p.is_file()}
+    actual=dsp_file_hashes(root)
     if actual!=m[f'{version}_files_sha256']:raise SystemExit(version+' source changed while compiling')
 for name,value in m['tool_files_sha256'].items():
     if digest(build/name)!=value:raise SystemExit('harness changed while compiling')

@@ -1,4 +1,5 @@
 """Freeze the engine and the ProtocodusDSP headers it actually includes."""
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -36,3 +37,12 @@ def copy_dsp_source(source: Path, destination: Path, **options) -> None:
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(header, target)
+
+
+def dsp_file_hashes(root: Path) -> dict[str, str]:
+    root = root.resolve()
+    source = root / "Source/DSP"
+    files = {path for path in source.rglob("*") if path.is_file()}
+    files.update(shared_headers(source).values())
+    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(files)}
