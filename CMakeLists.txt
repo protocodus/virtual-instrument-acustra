@@ -1154,7 +1154,9 @@ if(BUILD_TESTING)
     target_link_libraries(AcustraStrummingRealismTests PRIVATE AcustraDSP Threads::Threads)
     set_target_properties(AcustraStrummingRealismTests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_test(NAME Acustra.StrummingRealism COMMAND AcustraStrummingRealismTests)
-    set_tests_properties(Acustra.StrummingRealism PROPERTIES TIMEOUT 60)
+    # Each stroke case renders three intervals for its median. The Windows
+    # runner needs more than a minute to exercise the full audio matrix.
+    set_tests_properties(Acustra.StrummingRealism PROPERTIES TIMEOUT 180)
 endif()
 
 # Recording-guided realism regression 9.
