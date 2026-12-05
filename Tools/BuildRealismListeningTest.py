@@ -18,6 +18,7 @@ import zipfile
 
 import numpy as np
 from scipy.io import wavfile
+from dsp_source_snapshot import shared_headers
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLES = {
@@ -52,6 +53,16 @@ def revision_inputs(revision: str, source: Path, repository: Path) -> dict:
         if current != expected:
             raise ValueError(f"DSP source differs from commit: {name}")
         hashes[name] = hashlib.sha256(current).hexdigest()
+    dependency = "External/ProtocodusDSP"
+    if run(["git", "-C", str(repository), "ls-tree", revision, "--", dependency]).strip():
+        pin = run(["git", "-C", str(repository), "rev-parse", revision+":"+dependency]).strip()
+        for relative, header in shared_headers(source/"Source/DSP").items():
+            path = "Source/" + relative.as_posix()
+            expected = subprocess.run(["git", "-C", str(repository/dependency), "show", pin+":"+path],
+                                      check=True, stdout=subprocess.PIPE).stdout
+            if header.read_bytes() != expected:
+                raise ValueError(f"Shared DSP source differs from {pin}: {path}")
+            hashes[dependency+"/"+path] = hashlib.sha256(expected).hexdigest()
     return {"commit": revision, "source_sha256": hashes,
             "verification": "all DSP files byte-equal to the named Git commit; compiled directly for this render"}
 def loudness(path: Path) -> dict[str, float]:
@@ -161,7 +172,8 @@ def main() -> None:
     for label, source in (("baseline", a.baseline_source), ("candidate", a.candidate_source)):
         binary = out / f"render-{label}"
         source = source.resolve()
-        command = [compiler, "-std=c++20", "-O3", "-DNDEBUG", "-I"+str(source/"Source"),
+        command = [compiler, "-std=c++20", "-O3", "-DNDEBUG",
+            "-I"+str(source/"External/ProtocodusDSP/Source"), "-I"+str(source/"Source"),
             str(renderer_source), str(source/"Source/DSP/AcustraEngine.cpp"),
             str(source/"Source/DSP/AcustraPerformer.cpp"), "-o", str(binary)]
         run(command)

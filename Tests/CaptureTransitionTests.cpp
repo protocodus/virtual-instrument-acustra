@@ -48,7 +48,7 @@ struct AcustraEngineTestAccess
         // samples, before safetyLimit. The capture is a convex blend; its
         // additional Piezo Mix cannot exceed one more copy of the piezo.
         const double piezo = double(e.piezoTrim_) * e.piezoOutputScale_
-            * e.piezoOutputVolts_ * e.outputGain_;
+            * e.piezoPreamp_.OutputVolts() * e.outputGain_;
         // radiationReferenceGain is 18 in the production output unit.
         out.bound = mic + 2.0 * std::abs(18.0 * piezo);
         out.finite = out.finite && std::isfinite(out.bound);

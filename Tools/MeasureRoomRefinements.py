@@ -100,6 +100,7 @@ def main() -> None:
                          + ",".join(format(t, ".17g") for t in taps) + "};\n")
     binary = output / "room-probe"
     command = [args.compiler, "-std=c++17", "-O2", "-I" + str(root / "Source"),
+               "-I" + str(root / "External/ProtocodusDSP/Source"),
                str(probe), str(library), "-o", str(binary)]
     subprocess.run(command, check=True)
     alias_csv = subprocess.check_output([str(binary), str(output)], text=True)
@@ -143,7 +144,9 @@ def main() -> None:
         listening="No listening preference established by these measurements.")
     (output / "measurements.json").write_text(json.dumps(report, indent=2) + "\n")
     sources = [root / "Source/DSP/AcustraEngine.cpp", root / "Source/DSP/AcustraEngine.h",
-               root / "Source/DSP/PerformanceRealism.h", Path(__file__).resolve(), library,
+               root / "Source/DSP/PerformanceRealism.h",
+               root / "External/ProtocodusDSP/Source/ProtocodusDSP/Reverbs/AcousticCaptureRoom.h",
+               Path(__file__).resolve(), library,
                probe, output / "antialias.h", binary]
     manifest = dict(command=command, compiler=subprocess.check_output(
         [args.compiler, "--version"], text=True).splitlines()[0],

@@ -5,6 +5,7 @@
 // response at 44.1 to 192 kHz, harmonics against level, aliasing, overload
 // bursts and their recovery, and the saddle filter against its analog form.
 // Docs/decisions.md, 2026-09-29, "Accurate piezo chain".
+#include "../External/ProtocodusDSP/Tests/PiezoPreampTestAccess.h"
 #include "DSP/AcustraEngine.h"
 
 #include <algorithm>
@@ -30,13 +31,14 @@ namespace acustra
 {
 struct AcustraEngineTestAccess
 {
+    using Preamp = protocodus::dsp::circuits::PiezoPreampTestAccess;
     using Design = AcustraEngine::PiezoDesign;
     // One sample of the chain from a rigid-saddle force in newtons; returns
     // the DI's voltage seven samples back.
     static double volts(AcustraEngine& engine, double newtons)
     {
         engine.renderPiezo(static_cast<float>(newtons / engine.piezoNewtonsPerUnit_));
-        return engine.piezoOutputVolts_;
+        return engine.piezoPreamp_.OutputVolts();
     }
     static float chain(AcustraEngine& engine, float force) { return engine.renderPiezo(force); }
     static AcustraEngine::PiezoSaddleFilter saddle(const AcustraEngine& engine)
@@ -71,20 +73,15 @@ struct AcustraEngineTestAccess
     // output) and U1B's clipped output seven samples back.
     static std::array<double, 4> slowStates(const AcustraEngine& engine)
     {
-        return { engine.piezoC3_, engine.piezoC4_, engine.piezoC5_, engine.piezoLastStage_ };
+        return Preamp::SlowStates(engine.piezoPreamp_);
     }
     static std::vector<double> state(const AcustraEngine& engine)
     {
-        std::vector<double> all { engine.piezoFrontW_, engine.piezoFrontC2_,
-            engine.piezoLastOpen_, engine.piezoLastClamp_, engine.piezoC3_,
-            engine.piezoC4_, engine.piezoC5_, engine.piezoLastBuffer_,
-            engine.piezoLastStage_, engine.piezoOutputVolts_ };
+        auto all = Preamp::States(engine.piezoPreamp_);
         for (float value : engine.piezoSaddleInput_)
             all.push_back(value);
         for (float value : engine.piezoSaddleOutput_)
             all.push_back(value);
-        all.insert(all.end(), engine.piezoDrive_.begin(), engine.piezoDrive_.end());
-        all.insert(all.end(), engine.piezoStage_.begin(), engine.piezoStage_.end());
         return all;
     }
 };

@@ -9,6 +9,8 @@
 #include "PerformanceRealism.h"
 #include "OutputStage.h"
 #include "GuitarNoises.h"
+#include "ProtocodusDSP/Circuits/PiezoPreamp.h"
+#include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
 #include <array>
 #include <algorithm>
@@ -668,7 +670,7 @@ private:
     // Tools/PiezoReference.py simulates the same parts as a circuit, and
     // Tests/PiezoCircuitTests.cpp holds this implementation to it. Values
     // marked "chosen" were picked from a documented range.
-    struct PiezoDesign
+    struct PiezoDesign : protocodus::dsp::circuits::PiezoPreamp::Design
     {
         // 1. Each string presses on its own stretch of the element, and a
         // real saddle never seats evenly: a good install is within about
@@ -705,52 +707,6 @@ private:
         static constexpr double elementHz = 6000.0;
         static constexpr double elementLoss = 1.0 / 18.0;
         static constexpr double bridgeConductance = 1.59e-3;
-        // 3. The element: a charge source across its capacitance, 0.2 V/N
-        // open-circuit at 1.45 nF (Zollner ch.6, Ovation EA-68).
-        static constexpr double voltsPerNewton = 0.2;
-        static constexpr double elementCapacitance = 1.45e-9;
-        // 4. The cable: 3 m of Mogami 2524 at 130 pF/m (length chosen), and
-        // a stray picofarad at each input node (chosen).
-        static constexpr double cableCapacitance = 390.0e-12;
-        static constexpr double strayCapacitance = 1.0e-12;
-        // 5. The preamp: ESP Project 202 Fig. 1 (R. Elliott,
-        // sound-au.com/project202.htm) on one 9 V battery, OPA2134 halves
-        // (TI SBOS058B). U1A is a follower whose input network R1-R3 is
-        // bootstrapped through C2 and R4; D1/D2 (1N4148) guard its input;
-        // C3 into R5 || R6 couples U1B, a gain of 1 + R7/R8 falling to one
-        // below C4's corner; R9 and C5 feed the volume pot, at full, into a
-        // Radial PZ-DI's 1 MOhm input. R7 is 6.2 kOhm, not the figure's
-        // 10 kOhm: the article sets the gain with R7 and R8 ("simply reduce
-        // the value of R8 and/or increase the value of R7" for more), and at
-        // the strings' fitted unit (item 2) the figure's gain of two put the
-        // player's velocity-127 Pick strums 0.8 dB past U1B's negative swing.
-        // 1.62 (E24, 1.83 dB less) left that reference 1.0 dB, about the
-        // 1.25 dB it had at the 6.1 mm unit; U1A's input range, which R7
-        // does not move, retained 1.2 dB (2026-09-30 measurement). This is
-        // not an all-gesture bound: later physical string/hand models can
-        // briefly saturate at maximum-velocity bridgeward Pick extremes.
-        static constexpr double c1 = 4.7e-9;
-        static constexpr double r1 = 1.0e6, r2 = 1.0e6, r3 = 1.0e6;
-        static constexpr double c2 = 33.0e-6, r4 = 3.9e3;
-        static constexpr double c3 = 220.0e-9, r5 = 47.0e3, r6 = 47.0e3;
-        static constexpr double r7 = 6.2e3, r8 = 10.0e3, c4 = 33.0e-6;
-        static constexpr double r9 = 100.0, c5 = 10.0e-6;
-        static constexpr double volume = 10.0e3, diInput = 1.0e6;
-        // The OPA2134's common-mode input capacitance (6 pF), and its
-        // limits about the 4.5 V bias: the typical input common-mode range,
-        // 2 V inside each rail (+-13 V at +-15 V), and the output swing for
-        // U1B's 6.18 kOhm load ((R7 + R8) || (R9 + pot || DI)), the
-        // datasheet's guaranteed 10 kOhm and 2 kOhm rows interpolated in
-        // conductance: V+ - 1.2463 V, V- + 0.6080 V.
-        // The OPA2134 has no output phase reversal.
-        static constexpr double inputCapacitance = 6.0e-12;
-        static constexpr double commonModeLimit = 2.5;
-        static constexpr double railHigh = 3.2537111;
-        static constexpr double railLow = -3.8919926;
-        // D1/D2, 1N4148s: IS 2.52 nA, N 1.752 (the widely reposted SPICE
-        // model), at 25 C: N kT/q = 45.0 mV.
-        static constexpr double diodeSaturation = 2.52e-9;
-        static constexpr double diodeThermalVoltage = 1.752 * 0.025692579;
         // 6. The level match to the stereo microphones
         // (Tools/CalibratePiezo.py): the median BS.1770 loudness difference.
         // It sits on the output reference, so a later change to the
@@ -2330,34 +2286,7 @@ private:
     float piezoSaddleLoad_ { -1.0f };
     std::array<float, 5> piezoSaddleInput_ {};
     std::array<float, 2> piezoSaddleOutput_ {};
-    // The preamp's input section, trapezoidal, as deviations from its
-    // operating point: w = V_IN - kin V_oc and C2's voltage.
-    double piezoFrontA00_ {}, piezoFrontA01_ {}, piezoFrontA10_ {}, piezoFrontA11_ {};
-    double piezoFrontB0_ {}, piezoFrontB1_ {}, piezoFrontE0_ {}, piezoFrontE1_ {};
-    double piezoInputShare_ {}, piezoJackInput_ {}, piezoJackElement_ {};
-    double piezoFrontW_ {}, piezoFrontC2_ {};
-    double piezoLastOpen_ {}, piezoLastClamp_ {};
-    // D1/D2: Ceq fs / IS, the IN node's charge per volt and sample over
-    // the diodes' saturation current, and the charge (as volts at IN) they
-    // take in one sample at 0 to 8 V past U1A's range, with its slope.
-    static constexpr int piezoDiodePoints = 1025;
-    static constexpr double piezoDiodeStep = 8.0 / (piezoDiodePoints - 1);
-    double piezoDiodeScale_ {};
-    std::array<double, piezoDiodePoints> piezoDiodeDump_ {};
-    std::array<double, piezoDiodePoints> piezoDiodeSlope_ {};
-    // C3, C4 and C5 as trapezoidal one-poles: state = pole * state
-    // + gain * (input + previous input).
-    double piezoC3Pole_ {}, piezoC3Gain_ {}, piezoC4Pole_ {}, piezoC4Gain_ {};
-    double piezoC5Pole_ {}, piezoC5Gain_ {};
-    double piezoC3_ {}, piezoC4_ {}, piezoC5_ {};
-    double piezoLastBuffer_ {}, piezoLastStage_ {};
-    // U1B's drive for the four samples a corner is found on, and its
-    // clipped output for the twelve the BLAMP spans (seven held back, the
-    // newest, and four ahead that only hold corrections), oldest first; the
-    // chain's output is seven samples behind its input.
-    std::array<double, 4> piezoDrive_ {};
-    std::array<double, 12> piezoStage_ {};
-    double piezoOutputVolts_ { 0.0 };
+    protocodus::dsp::circuits::PiezoPreamp piezoPreamp_ {};
     double piezoOutputScale_ { 0.0 };
     // PiezoDesign item 2 at run time: newtons per engine force unit, the
     // calibration's displacement unit per 48 kHz sample; the mid-band gain
@@ -2366,14 +2295,8 @@ private:
     // reads none (5 pN) and zeroes the saddle's histories (50 nN), in force
     // units (configurePiezoUnit).
     double piezoNewtonsPerUnit_ { 0.0 };
-    double piezoMidbandGain_ { 0.0 };
     float piezoForceFloor_ { 0.0f };
     float piezoSaddleFloor_ { 0.0f };
-    // Observers (getLastPiezoProbe).
-    float lastPiezoOpen_ { 0.0f };
-    float lastPiezoVoltage_ { 0.0f };
-    float lastPiezoInput_ { 0.0f };
-    float lastPiezoDrive_ { 0.0f };
     // The piezo's whole level over radiationReferenceGain: its match to the
     // microphones (PiezoDesign::trim) times its reference for the
     // construction and Picking (piezoReferenceFor), smoothed like the
@@ -2426,45 +2349,9 @@ private:
     // output a stereo pair, energy-normalised at prepare for approximately
     // stable direct-to-reverberant level across rates. Its absorption keeps
     // the 48 kHz reference decay at DC and 8 kHz (fs/4 below 32 kHz).
-    struct RoomAmbience
+    struct RoomAmbience : protocodus::dsp::reverbs::AcousticCaptureRoom
     {
-        static constexpr int lineCount = 8;
-        static constexpr int lineCapacity = 4096;
-        static constexpr int earlyCapacity = 2048;
-        static constexpr int tapCount = 10;
-        std::array<std::array<float, lineCapacity>, lineCount> lines {};
-        std::array<int, lineCount> lengths {};
-        std::array<int, lineCount> heads {};
-        std::array<float, lineCount> absorptionState {};
-        std::array<float, lineCount> absorptionGain {};
-        std::array<float, lineCount> absorptionPole {};
-        // The ring's first three samples repeat past its end, so four
-        // consecutive taps are one contiguous read wherever they start.
-        std::array<float, earlyCapacity + 3> early {};
-        int earlyHead { 0 };
-        // Four Schroeder allpasses diffusing what enters the late field.
-        static constexpr int diffuserCapacity = 512;
-        std::array<std::array<float, diffuserCapacity>, 4> diffusers {};
-        std::array<int, 4> diffuserLengths {};
-        std::array<int, 4> diffuserHeads {};
-        std::array<int, tapCount> tapDelays {};
-        std::array<float, tapCount> tapLeft {};
-        std::array<float, tapCount> tapRight {};
-        // One coherent source, observed by a 20 cm spaced cardioid pair.
-        // Each image has its own receiver delay, with cubic interpolation.
-        struct Arrival
-        {
-            int firstDelay { 1 };
-            std::array<float, 4> weights {};
-        };
-        std::array<Arrival, tapCount> arrivalsLeft {}, arrivalsRight {};
-        // The same arrivals, left then right, four to a group: each one's
-        // oldest tap, and the weights lane by lane (step).
-        static constexpr int arrivalCount = 2 * tapCount;
-        static_assert(arrivalCount % 4 == 0, "arrivals are read four at a time");
-        std::array<int, arrivalCount> arrivalOldest {};
-        std::array<float, 4 * arrivalCount> arrivalWeightLanes {};
-        bool directional { false };
+        using AcousticCaptureRoom::directional; // Read by this instrument's activation witnesses.
         bool rateConversion { false };
         // Two 64-internal-sample Blackman-windowed sinc filters. The first
         // rejects aliases before decimation; the second rejects images.
@@ -2486,41 +2373,18 @@ private:
         std::array<std::array<double, 2>, 2 * (converterOrder + 1)> converterStereo {};
         int converterLength { 1 };
         int converterInputHead { 0 }, converterOutputHead { 0 };
-        int lateDelay { 1 };
-        // The late field's input gain, set at prepare to its share.
-        float lateInput { 1.0f };
-        int longest { 1 };
-        float inputCoefficient { 1.0f };
-        float inputState { 0.0f };
-        float earlyCoefficient { 1.0f };
-        float earlyLeft { 0.0f };
-        float earlyRight { 0.0f };
-        float outputScale { 1.0f };
         int decimation { 1 };
         float inverseDecimation { 1.0f };
         int phase { 0 };
         float accumulator { 0.0f };
         float previousLeft { 0.0f };
         float previousRight { 0.0f };
-        float currentLeft { 0.0f };
-        float currentRight { 0.0f };
-        // Host-rate 150 Hz Butterworth high-pass on the wet side only. The
-        // room's original mid is retained independently at the output sum.
-        std::array<double, 5> sideHighpassCoefficients {};
-        std::array<double, 2> sideHighpassState {};
-        // Internal samples since anything but an exact zero went in or came
-        // out; past the longest path every state is zero again.
-        int quietSamples { 0 };
-        bool active { false };
-
         void prepare(double hostRate, bool directionalReflections = false,
                      bool correctedRateConversion = false) noexcept;
         void reset() noexcept;
         // One host sample of the mid signal in (already scaled by the send),
         // the room's left and right out.
         void process(float input, float& left, float& right) noexcept;
-        float coherentSide(float side) noexcept;
-        void step(float input) noexcept;
     };
     RoomAmbience room_ {};
     float roomAmount_ { 0.0f };

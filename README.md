@@ -1725,6 +1725,8 @@ separates verified errors from accepted approximations.
 
 ## Build
 
+Initialize the pinned DSP dependency with `git submodule update --init --recursive` before building.
+
 The DSP core - the engine and the player (`Source/DSP/AcustraEngine.*` and
 `Source/DSP/AcustraPerformer.*`, the `AcustraDSP` library, which also builds
 as C++17 for the Rack Extension) - physical-engine tests, offline

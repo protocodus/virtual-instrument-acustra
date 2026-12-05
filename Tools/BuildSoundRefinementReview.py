@@ -25,6 +25,7 @@ import sys
 import wave
 from datetime import datetime, timezone
 from pathlib import Path
+from dsp_source_snapshot import copy_dsp_source, shared_headers
 
 import numpy as np
 
@@ -302,18 +303,20 @@ def main():
     # changed during copying. This catches concurrent edits instead of mixing revisions.
     for label, source in sources.items():
         def input_hashes():
-            return {str(p.relative_to(source)): sha(p) for p in sorted(source.rglob("*"))
+            hashes = {str(p.relative_to(source)): sha(p) for p in sorted(source.rglob("*"))
                     if p.is_file() and "SampleBank" not in p.relative_to(source).parts}
+            hashes.update({str(name): sha(path) for name, path in shared_headers(source).items()})
+            return hashes
         before = input_hashes()
         frozen = output / f"{label}-source/Source/DSP"
-        shutil.copytree(source, frozen, ignore=shutil.ignore_patterns("SampleBank"))
+        copy_dsp_source(source, frozen, ignore=shutil.ignore_patterns("SampleBank"))
         after = input_hashes()
         copied = {str(p.relative_to(frozen)): sha(p) for p in sorted(frozen.rglob("*")) if p.is_file()}
         if before != after or before != copied:
             raise RuntimeError(f"{label} DSP source changed during freeze; use a new output after edits settle")
         manifest["sources"][label] = {"input": str(source), "files": copied}
     for label in sources:
-        command = [compiler, *flags, f"-I{label}-source/Source", renderer.name,
+        command = [compiler, *flags, f"-I{label}-source/Source", f"-I{label}-source/Source/DSP", renderer.name,
                    f"{label}-source/Source/DSP/AcustraEngine.cpp",
                    f"{label}-source/Source/DSP/AcustraPerformer.cpp", "-o", f"{label}-renderer"]
         manifest["sources"][label]["compile_command"] = command

@@ -10,6 +10,9 @@
 #include <iostream>
 #include <memory>
 #include <type_traits>
+#include "AcousticCaptureRoomTestAccess.h"
+using RoomAccess = protocodus::dsp::reverbs::AcousticCaptureRoomTestAccess;
+
 namespace acustra {
 struct AcustraEngineTestAccess {
  template<class T> static bool finiteValues(const T& value) {
@@ -20,14 +23,8 @@ struct AcustraEngineTestAccess {
   const auto& f=e.bodyBank_.captureFilter;
   for(const auto& c:f.coefficients)
    if(!finiteValues(c)||!(1+c[3]+c[4]>0&&1-c[3]+c[4]>0&&1-c[4]>0))return false;
-  const auto& r=e.room_;
-  for(std::size_t i=0;i<r.absorptionPole.size();++i)
-   if(!(std::abs(r.absorptionPole[i])<1&&r.absorptionGain[i]>=0&&r.absorptionGain[i]/(1-r.absorptionPole[i])<1))return false;
-  return finiteValues(f.stateLeft)&&finiteValues(f.stateRight)
-   &&finiteValues(r.absorptionState)&&finiteValues(r.sideHighpassState)
-   &&finiteValues(r.currentLeft)&&finiteValues(r.currentRight)
-   &&finiteValues(r.earlyLeft)&&finiteValues(r.earlyRight)&&finiteValues(r.inputState)
-   &&finiteValues(r.outputScale)&&r.outputScale>0;
+  return finiteValues(f.stateLeft) && finiteValues(f.stateRight)
+   && RoomAccess::stable(e.room_, [](const auto& value) { return finiteValues(value); });
  }
  static bool upstreamFinite(const AcustraEngine& e) {
   const auto body=[](const auto& b){return finiteValues(b.real)&&finiteValues(b.imaginary)
@@ -42,7 +39,8 @@ struct AcustraEngineTestAccess {
    &&finiteValues(f.axialNormal)&&finiteValues(f.axialMoment)
    &&finiteValues(f.totalNormal)&&finiteValues(f.totalMoment);
  }
- static bool buffersFinite(const AcustraEngine&e){return finiteValues(e.room_.lines)&&finiteValues(e.room_.early)&&finiteValues(e.room_.diffusers)&&finiteValues(e.room_.converterInput)&&finiteValues(e.room_.converterStereo);}
+ static bool buffersFinite(const AcustraEngine&e){return RoomAccess::buffersFinite(e.room_, [](const auto& value) { return finiteValues(value); })
+   && finiteValues(e.room_.converterInput) && finiteValues(e.room_.converterStereo);}
 }; }
 
 // Exact low-rate stress that originally overflowed at8.10s, after its1.45s
