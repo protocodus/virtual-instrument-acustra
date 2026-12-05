@@ -9,6 +9,7 @@
 #include "PerformanceRealism.h"
 #include "OutputStage.h"
 #include "GuitarNoises.h"
+#include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
 #include <array>
 #include <algorithm>
@@ -2426,45 +2427,9 @@ private:
     // output a stereo pair, energy-normalised at prepare for approximately
     // stable direct-to-reverberant level across rates. Its absorption keeps
     // the 48 kHz reference decay at DC and 8 kHz (fs/4 below 32 kHz).
-    struct RoomAmbience
+    struct RoomAmbience : protocodus::dsp::reverbs::AcousticCaptureRoom
     {
-        static constexpr int lineCount = 8;
-        static constexpr int lineCapacity = 4096;
-        static constexpr int earlyCapacity = 2048;
-        static constexpr int tapCount = 10;
-        std::array<std::array<float, lineCapacity>, lineCount> lines {};
-        std::array<int, lineCount> lengths {};
-        std::array<int, lineCount> heads {};
-        std::array<float, lineCount> absorptionState {};
-        std::array<float, lineCount> absorptionGain {};
-        std::array<float, lineCount> absorptionPole {};
-        // The ring's first three samples repeat past its end, so four
-        // consecutive taps are one contiguous read wherever they start.
-        std::array<float, earlyCapacity + 3> early {};
-        int earlyHead { 0 };
-        // Four Schroeder allpasses diffusing what enters the late field.
-        static constexpr int diffuserCapacity = 512;
-        std::array<std::array<float, diffuserCapacity>, 4> diffusers {};
-        std::array<int, 4> diffuserLengths {};
-        std::array<int, 4> diffuserHeads {};
-        std::array<int, tapCount> tapDelays {};
-        std::array<float, tapCount> tapLeft {};
-        std::array<float, tapCount> tapRight {};
-        // One coherent source, observed by a 20 cm spaced cardioid pair.
-        // Each image has its own receiver delay, with cubic interpolation.
-        struct Arrival
-        {
-            int firstDelay { 1 };
-            std::array<float, 4> weights {};
-        };
-        std::array<Arrival, tapCount> arrivalsLeft {}, arrivalsRight {};
-        // The same arrivals, left then right, four to a group: each one's
-        // oldest tap, and the weights lane by lane (step).
-        static constexpr int arrivalCount = 2 * tapCount;
-        static_assert(arrivalCount % 4 == 0, "arrivals are read four at a time");
-        std::array<int, arrivalCount> arrivalOldest {};
-        std::array<float, 4 * arrivalCount> arrivalWeightLanes {};
-        bool directional { false };
+        using AcousticCaptureRoom::directional; // Read by this instrument's activation witnesses.
         bool rateConversion { false };
         // Two 64-internal-sample Blackman-windowed sinc filters. The first
         // rejects aliases before decimation; the second rejects images.
@@ -2486,41 +2451,18 @@ private:
         std::array<std::array<double, 2>, 2 * (converterOrder + 1)> converterStereo {};
         int converterLength { 1 };
         int converterInputHead { 0 }, converterOutputHead { 0 };
-        int lateDelay { 1 };
-        // The late field's input gain, set at prepare to its share.
-        float lateInput { 1.0f };
-        int longest { 1 };
-        float inputCoefficient { 1.0f };
-        float inputState { 0.0f };
-        float earlyCoefficient { 1.0f };
-        float earlyLeft { 0.0f };
-        float earlyRight { 0.0f };
-        float outputScale { 1.0f };
         int decimation { 1 };
         float inverseDecimation { 1.0f };
         int phase { 0 };
         float accumulator { 0.0f };
         float previousLeft { 0.0f };
         float previousRight { 0.0f };
-        float currentLeft { 0.0f };
-        float currentRight { 0.0f };
-        // Host-rate 150 Hz Butterworth high-pass on the wet side only. The
-        // room's original mid is retained independently at the output sum.
-        std::array<double, 5> sideHighpassCoefficients {};
-        std::array<double, 2> sideHighpassState {};
-        // Internal samples since anything but an exact zero went in or came
-        // out; past the longest path every state is zero again.
-        int quietSamples { 0 };
-        bool active { false };
-
         void prepare(double hostRate, bool directionalReflections = false,
                      bool correctedRateConversion = false) noexcept;
         void reset() noexcept;
         // One host sample of the mid signal in (already scaled by the send),
         // the room's left and right out.
         void process(float input, float& left, float& right) noexcept;
-        float coherentSide(float side) noexcept;
-        void step(float input) noexcept;
     };
     RoomAmbience room_ {};
     float roomAmount_ { 0.0f };

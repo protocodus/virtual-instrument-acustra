@@ -1,5 +1,4 @@
 #include "AcustraEngine.h"
-#include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 #include "GaussianApertureData.h"
 #include "MeasuredBodyData.h"
 #if defined(ACUSTRA_MEASURED_BRIDGE_DATA_HEADER)
@@ -15800,35 +15799,10 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
 // microphones' coherent mid; no unknown guitar radiation pattern is invented.
 // Corrected high-rate conversion uses matched anti-alias / anti-image FIRs;
 // their fixed group delay is taken out of the early and late input paths.
-namespace
-{
-using RoomDesign = protocodus::dsp::reverbs::AcousticCaptureRoomDesign;
-
-// The eight lines' Hadamard mix, in place, normalised to stay lossless.
-void roomHadamard(std::array<float, RoomDesign::kLineCount>& values) noexcept
-{
-    for (std::size_t span = 1; span < values.size(); span *= 2)
-        for (std::size_t start = 0; start < values.size(); start += 2 * span)
-            for (std::size_t index = start; index < start + span; ++index)
-            {
-                const float a = values[index];
-                const float b = values[index + span];
-                values[index] = a + b;
-                values[index + span] = a - b;
-            }
-    for (auto& value : values)
-        value *= 0.35355339f;
-}
-} // namespace
-
 void AcustraEngine::RoomAmbience::prepare(double hostRate,
     bool directionalReflections, bool correctedRateConversion) noexcept
 {
-    directional = directionalReflections;
     rateConversion = correctedRateConversion;
-    static_assert(tapCount == RoomDesign::kTapCount && lineCount == RoomDesign::kLineCount
-                  && lineCapacity == RoomDesign::kLineCapacity && earlyCapacity == RoomDesign::kEarlyCapacity
-                  && diffuserCapacity == RoomDesign::kDiffuserCapacity);
     decimation = std::max(1, static_cast<int>(std::ceil(hostRate / RoomDesign::kMaximumRate)));
     inverseDecimation = 1.0f / static_cast<float>(decimation);
     const double rate = hostRate / decimation;
@@ -15871,277 +15845,20 @@ void AcustraEngine::RoomAmbience::prepare(double hostRate,
                     = static_cast<float>(converterCoefficients[static_cast<std::size_t>(index)] / phaseSum);
         }
     }
-    const RoomDesign design(hostRate, rate, conversionDelay, directional, rateConversion);
-    sideHighpassCoefficients = design.sideHighpassCoefficients;
-    tapDelays = design.tapDelays;
-    tapLeft = design.tapLeft;
-    tapRight = design.tapRight;
-    if (directional)
-    {
-        for (std::size_t tap = 0; tap < arrivalsLeft.size(); ++tap)
-        {
-            arrivalsLeft[tap] = {design.arrivalsLeft[tap].firstDelay, design.arrivalsLeft[tap].weights};
-            arrivalsRight[tap] = {design.arrivalsRight[tap].firstDelay, design.arrivalsRight[tap].weights};
-        }
-        for (int index = 0; index < arrivalCount; ++index)
-        {
-            const auto& arrival = index < tapCount
-                ? arrivalsLeft[static_cast<std::size_t>(index)]
-                : arrivalsRight[static_cast<std::size_t>(index - tapCount)];
-            arrivalOldest[static_cast<std::size_t>(index)] = arrival.firstDelay + 3;
-            for (int weight = 0; weight < 4; ++weight)
-                arrivalWeightLanes[static_cast<std::size_t>(
-                    (index / 4 * 4 + weight) * 4 + index % 4)]
-                    = arrival.weights[static_cast<std::size_t>(weight)];
-        }
-    }
-    lateDelay = design.lateDelay;
-    longest = design.longest;
-    diffuserLengths = design.diffuserLengths;
-    lengths = design.lengths;
-    absorptionPole = design.absorptionPole;
-    absorptionGain = design.absorptionGain;
-    inputCoefficient = design.inputCoefficient;
-    earlyCoefficient = design.earlyCoefficient;
-    // Normalise: the reflections and the late field at their share, then
-    // the whole room to unit energy gain for a signal weighted as a guitar's
-    // is, its power falling above 1 kHz (a one-pole's): the room keeps its
-    // longest decay where that power is, so a white signal's gain would read
-    // the room 6 dB quieter than a guitar hears it. The gain is a ratio of
-    // energies at the room's own rate, which a host-rate signal keeps too.
-    outputScale = 1.0f;
-    const int length = static_cast<int>(1.4 * rate);
-    const double weighting = -std::expm1(-2.0 * piDouble * 1000.0 / rate);
-    double weightedEnergy = 0.0;
-    {
-        double value = weighting;
-        for (int index = 0; index < length; ++index)
-        {
-            weightedEnergy += value * value;
-            value *= 1.0 - weighting;
-        }
-    }
-    double earlyEnergy = 0.0, lateEnergy = 0.0;
-    for (int pass = 0; pass < 2; ++pass)
-    {
-        reset();
-        double energy = 0.0;
-        double drive = weighting;
-        // Pass 0 measures the reflections alone (no late input), pass 1 the
-        // late field alone.
-        const auto savedLeft = tapLeft;
-        const auto savedRight = tapRight;
-        if (pass == 1)
-        {
-            tapLeft.fill(0.0f);
-            tapRight.fill(0.0f);
-        }
-        lateInput = pass == 1 ? 1.0f : 0.0f;
-        for (int index = 0; index < length; ++index)
-        {
-            step(static_cast<float>(drive));
-            drive *= 1.0 - weighting;
-            if (drive < 1.0e-12)
-                drive = 0.0;
-            energy += 0.5 * (static_cast<double>(currentLeft) * currentLeft
-                             + static_cast<double>(currentRight) * currentRight);
-        }
-        tapLeft = savedLeft;
-        tapRight = savedRight;
-        (pass == 0 ? earlyEnergy : lateEnergy) = energy;
-    }
-    lateInput = static_cast<float>(std::sqrt(RoomDesign::kLateShare * earlyEnergy
-                                             / std::max(lateEnergy, 1.0e-30)));
-    outputScale = static_cast<float>(std::sqrt(weightedEnergy / std::max(
-        earlyEnergy * (1.0 + RoomDesign::kLateShare), 1.0e-30)));
+    prepareWet(hostRate, rate, conversionDelay, directionalReflections, rateConversion);
     reset();
 }
 
 void AcustraEngine::RoomAmbience::reset() noexcept
 {
-    for (auto& line : lines)
-        line.fill(0.0f);
-    heads.fill(0);
-    absorptionState.fill(0.0f);
-    early.fill(0.0f);
-    earlyHead = 0;
-    for (auto& diffuser : diffusers)
-        diffuser.fill(0.0f);
-    diffuserHeads.fill(0);
-    inputState = 0.0f;
-    earlyLeft = earlyRight = 0.0f;
+    resetWet();
     phase = 0;
     accumulator = 0.0f;
     previousLeft = previousRight = 0.0f;
-    currentLeft = currentRight = 0.0f;
-    sideHighpassState.fill(0.0);
     converterInput.fill(0.0);
     for (auto& pair : converterStereo)
         pair = { 0.0, 0.0 };
     converterInputHead = converterOutputHead = 0;
-    quietSamples = 0;
-    active = false;
-}
-
-void AcustraEngine::RoomAmbience::step(float input) noexcept
-{
-    early[static_cast<std::size_t>(earlyHead)] = input;
-    if (earlyHead < 3)
-        early[static_cast<std::size_t>(earlyHead + earlyCapacity)] = input;
-    const auto delayed = [this] (int delay)
-    {
-        // The power-of-two ring maps the same signed difference without a
-        // conditional wrap for each receiver interpolation tap.
-        static_assert((earlyCapacity & (earlyCapacity - 1)) == 0,
-                      "early reflection ring must be a power of two");
-        const auto index = static_cast<unsigned>(earlyHead - delay)
-            & static_cast<unsigned>(earlyCapacity - 1);
-        return early[static_cast<std::size_t>(index)];
-    };
-    float reflectedLeft = 0.0f;
-    float reflectedRight = 0.0f;
-    if (directional)
-    {
-#if defined(__clang__) || defined(__GNUC__)
-        // Four arrivals at a time, one per lane: each lane is its arrival's
-        // own scalar sum below, the same products added to zero in the same
-        // order, so every value is the scalar one bit for bit. Its four taps
-        // are one read, oldest first, turned into the four weights' columns.
-        typedef float Vector __attribute__((vector_size(16), aligned(4), may_alias));
-        std::array<float, arrivalCount> values;
-        for (int group = 0; group < arrivalCount; group += 4)
-        {
-            Vector rows[4];
-            for (int lane = 0; lane < 4; ++lane)
-            {
-                const auto index = static_cast<unsigned>(earlyHead
-                    - arrivalOldest[static_cast<std::size_t>(group + lane)])
-                    & static_cast<unsigned>(earlyCapacity - 1);
-                __builtin_memcpy(&rows[lane], early.data() + index, sizeof(Vector));
-            }
-#if defined(__has_builtin)
-#if __has_builtin(__builtin_shufflevector)
-#define ACUSTRA_ROOM_SHUFFLE 1
-#endif
-#endif
-#ifdef ACUSTRA_ROOM_SHUFFLE
-            // The 4x4 transpose in eight shuffles rather than sixteen
-            // element moves; columns[k] holds each row's lane k.
-            const Vector low01 = __builtin_shufflevector(rows[0], rows[1], 0, 4, 1, 5);
-            const Vector low23 = __builtin_shufflevector(rows[2], rows[3], 0, 4, 1, 5);
-            const Vector high01 = __builtin_shufflevector(rows[0], rows[1], 2, 6, 3, 7);
-            const Vector high23 = __builtin_shufflevector(rows[2], rows[3], 2, 6, 3, 7);
-            const Vector columns[4] {
-                __builtin_shufflevector(low01, low23, 0, 1, 4, 5),
-                __builtin_shufflevector(low01, low23, 2, 3, 6, 7),
-                __builtin_shufflevector(high01, high23, 0, 1, 4, 5),
-                __builtin_shufflevector(high01, high23, 2, 3, 6, 7) };
-            const auto column = [&columns] (int age) { return columns[3 - age]; };
-#undef ACUSTRA_ROOM_SHUFFLE
-#else
-            const auto column = [&rows] (int age)
-            {
-                return Vector { rows[0][3 - age], rows[1][3 - age],
-                                rows[2][3 - age], rows[3][3 - age] };
-            };
-#endif
-            const auto weights = [this, group] (int age)
-            {
-                Vector value;
-                __builtin_memcpy(&value, arrivalWeightLanes.data() + (group + age) * 4,
-                                 sizeof(value));
-                return value;
-            };
-            Vector value = 0.0f + weights(0) * column(0);
-            value += weights(1) * column(1);
-            value += weights(2) * column(2);
-            value += weights(3) * column(3);
-            __builtin_memcpy(values.data() + group, &value, sizeof(value));
-        }
-        for (std::size_t tap = 0; tap < tapDelays.size(); ++tap)
-        {
-            reflectedLeft += tapLeft[tap] * values[tap];
-            reflectedRight += tapRight[tap] * values[tap + tapCount];
-        }
-#else
-        const auto arrivalValue = [&delayed] (const Arrival& arrival)
-        {
-            float value = 0.0f;
-            for (std::size_t index = 0; index < arrival.weights.size(); ++index)
-                value += arrival.weights[index]
-                    * delayed(arrival.firstDelay + static_cast<int>(index));
-            return value;
-        };
-        for (std::size_t tap = 0; tap < tapDelays.size(); ++tap)
-        {
-            reflectedLeft += tapLeft[tap] * arrivalValue(arrivalsLeft[tap]);
-            reflectedRight += tapRight[tap] * arrivalValue(arrivalsRight[tap]);
-        }
-#endif
-    }
-    else
-        for (std::size_t tap = 0; tap < tapDelays.size(); ++tap)
-        {
-            const float value = delayed(tapDelays[tap]);
-            reflectedLeft += tapLeft[tap] * value;
-            reflectedRight += tapRight[tap] * value;
-        }
-    float late = lateInput * delayed(lateDelay);
-    earlyHead = earlyHead + 1 == earlyCapacity ? 0 : earlyHead + 1;
-    earlyLeft += earlyCoefficient * (reflectedLeft - earlyLeft);
-    earlyRight += earlyCoefficient * (reflectedRight - earlyRight);
-
-    for (std::size_t diffuser = 0; diffuser < diffusers.size(); ++diffuser)
-    {
-        auto& line = diffusers[diffuser];
-        int& head = diffuserHeads[diffuser];
-        const float stored = line[static_cast<std::size_t>(head)];
-        float written = late + RoomDesign::kDiffusion * stored;
-        if (exact::abs(written) < 1.0e-20f)
-            written = 0.0f;
-        line[static_cast<std::size_t>(head)] = written;
-        head = head + 1 == diffuserLengths[diffuser] ? 0 : head + 1;
-        late = stored - RoomDesign::kDiffusion * written;
-    }
-    std::array<float, RoomDesign::kLineCount> outputs {};
-    float lateLeft = 0.0f;
-    float lateRight = 0.0f;
-    bool silent = input == 0.0f && late == 0.0f;
-    for (std::size_t line = 0; line < outputs.size(); ++line)
-    {
-        const float stored = lines[line][static_cast<std::size_t>(heads[line])];
-        silent = silent && stored == 0.0f;
-        float& state = absorptionState[line];
-        state = absorptionGain[line] * stored + absorptionPole[line] * state;
-        if (exact::abs(state) < 1.0e-20f)
-            state = 0.0f;
-        outputs[line] = state;
-        // Two orthogonal sign patterns, so left and right decorrelate.
-        lateLeft += line < 4 ? state : -state;
-        lateRight += (line & 1u) == 0u ? state : -state;
-    }
-    roomHadamard(outputs);
-    for (std::size_t line = 0; line < outputs.size(); ++line)
-    {
-        // The input enters every line with its own sign (a third pattern).
-        const float sign = ((line >> 1u) & 1u) == 0u ? 1.0f : -1.0f;
-        float written = outputs[line] + sign * 0.35355339f * late;
-        if (exact::abs(written) < 1.0e-20f)
-            written = 0.0f;
-        lines[line][static_cast<std::size_t>(heads[line])] = written;
-        heads[line] = heads[line] + 1 == lengths[line] ? 0 : heads[line] + 1;
-    }
-    if (exact::abs(earlyLeft) < 1.0e-20f)
-        earlyLeft = 0.0f;
-    if (exact::abs(earlyRight) < 1.0e-20f)
-        earlyRight = 0.0f;
-    currentLeft = outputScale * (earlyLeft + 0.35355339f * lateLeft);
-    currentRight = outputScale * (earlyRight + 0.35355339f * lateRight);
-    silent = silent && earlyLeft == 0.0f && earlyRight == 0.0f;
-    quietSamples = silent ? quietSamples + 1 : 0;
-    // Past the longest path with nothing in or out, every state is zero.
-    if (quietSamples > longest + earlyCapacity)
-        active = false;
 }
 
 void AcustraEngine::RoomAmbience::process(float input, float& left,
@@ -16186,10 +15903,7 @@ void AcustraEngine::RoomAmbience::process(float input, float& left,
             for (; coefficient < converterLength; ++coefficient)
                 sum0 += tap(coefficient);
             const double filtered = (sum0 + sum1) + (sum2 + sum3);
-            inputState += inputCoefficient * (static_cast<float>(filtered) - inputState);
-            if (exact::abs(inputState) < 1.0e-20f)
-                inputState = 0.0f;
-            step(inputState);
+            step(filterInput(static_cast<float>(filtered)));
             converterOutputHead = converterOutputHead == converterOrder
                 ? 0 : converterOutputHead + 1;
             converterStereo[static_cast<std::size_t>(converterOutputHead)]
@@ -16240,10 +15954,7 @@ void AcustraEngine::RoomAmbience::process(float input, float& left,
         phase = phase + 1 == decimation ? 0 : phase + 1;
         return;
     }
-    inputState += inputCoefficient * (input - inputState);
-    if (exact::abs(inputState) < 1.0e-20f)
-        inputState = 0.0f;
-    accumulator += inputState;
+    accumulator += filterInput(input);
     if (++phase >= decimation)
     {
         phase = 0;
@@ -16256,21 +15967,6 @@ void AcustraEngine::RoomAmbience::process(float input, float& left,
     const float share = static_cast<float>(phase + 1) * inverseDecimation;
     left = previousLeft + share * (currentLeft - previousLeft);
     right = previousRight + share * (currentRight - previousRight);
-}
-
-float AcustraEngine::RoomAmbience::coherentSide(float side) noexcept
-{
-    const auto& c = sideHighpassCoefficients;
-    const double result = c[0] * side + sideHighpassState[0];
-    const double first = c[1] * side - c[3] * result + sideHighpassState[1];
-    const double second = c[2] * side - c[4] * result;
-    sideHighpassState[0] = exact::abs(first) < 1.0e-20 ? 0.0 : first;
-    sideHighpassState[1] = exact::abs(second) < 1.0e-20 ? 0.0 : second;
-    // The room's source can become silent before this output filter does.
-    // Keep advancing its finite tail until the same room floor clears it.
-    if (sideHighpassState[0] != 0.0 || sideHighpassState[1] != 0.0)
-        active = true;
-    return static_cast<float>(result);
 }
 
 void AcustraEngine::processIdleFlush(float samplePeak) noexcept

@@ -1,4 +1,4 @@
-"""Preserve the engine's pinned room design when freezing sources for an audio comparison."""
+"""Preserve the engine's pinned room DSP when freezing sources for an audio comparison."""
 from pathlib import Path
 import shutil
 
@@ -11,7 +11,8 @@ def capture_room_header(source: Path):
     bundled = source / CAPTURE_ROOM_HEADER
     if bundled.is_file():
         return bundled
-    if CAPTURE_ROOM_HEADER.as_posix() in (source / "AcustraEngine.cpp").read_text():
+    if any(CAPTURE_ROOM_HEADER.as_posix() in (source / name).read_text()
+           for name in ("AcustraEngine.h", "AcustraEngine.cpp")):
         return source.parent.parent / "External/ProtocodusDSP/Source" / CAPTURE_ROOM_HEADER
     return None
 

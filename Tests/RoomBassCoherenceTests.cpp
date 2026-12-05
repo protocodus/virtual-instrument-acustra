@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+#include "AcousticCaptureRoomTestAccess.h"
+using RoomAccess = protocodus::dsp::reverbs::AcousticCaptureRoomTestAccess;
+
 namespace acustra
 {
 struct AcustraEngineTestAccess
@@ -125,7 +128,7 @@ int main()
     }
     expect(!room->active && left == 0.0f && right == 0.0f && side == 0.0f,
            "wet-side filter prevented the room reaching exact silence");
-    expect(room->sideHighpassState == std::array<double, 2> {},
+    expect(RoomAccess::sideState(*room) == std::array<double, 2> {},
            "silent room retained a side-filter tail");
 
     using Capture = acustra::CaptureType;

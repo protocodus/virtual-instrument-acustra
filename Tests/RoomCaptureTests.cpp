@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+#include "AcousticCaptureRoomTestAccess.h"
+using RoomAccess = protocodus::dsp::reverbs::AcousticCaptureRoomTestAccess;
+
 namespace acustra
 {
 struct AcustraEngineTestAccess
@@ -80,18 +83,13 @@ Response tone(double rate, double frequency, double observed,
 void geometry()
 {
     auto room = acustra::AcustraEngineTestAccess::room(48000.0);
-    const auto originalLeft = room->tapLeft;
-    const auto originalRight = room->tapRight;
+    const auto originalLeft = RoomAccess::leftGains(*room);
+    const auto originalRight = RoomAccess::rightGains(*room);
     std::array<std::array<double, 2>, 10> times {};
     for (std::size_t tap = 0; tap < times.size(); ++tap)
     {
         room->reset();
-        room->tapLeft.fill(0.0f);
-        room->tapRight.fill(0.0f);
-        room->tapLeft[tap] = originalLeft[tap];
-        room->tapRight[tap] = originalRight[tap];
-        room->earlyCoefficient = room->outputScale = 1.0f;
-        room->lateInput = 0.0f;
+        RoomAccess::isolateReflection(*room, tap, originalLeft[tap], originalRight[tap]);
         std::array<double, 2> sum {}, moment {};
         for (int sample = 0; sample < 1200; ++sample)
         {
