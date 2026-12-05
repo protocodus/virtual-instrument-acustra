@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch/PR cancels the older, still-running check.
+# Run the full suite for the latest main commit or manually selected ref.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

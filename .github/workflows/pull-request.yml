@@ -48,7 +48,7 @@ jobs:
           -R '^Acustra[.](RoomCapture|RoomAbsorption|PiezoCircuit|PiezoPolarity|ModalTuning|ExtendedSampleRates|StrumDirection|ChordJoinPlan|DspFuzzReplay)$'
 
   plugin:
-    name: Plug-in host tempo and release (macOS)
+    name: Plug-in processor and host tempo (macOS)
     runs-on: macos-15
     timeout-minutes: 5
     steps:
@@ -65,5 +65,5 @@ jobs:
 
       - name: Build and test the JUCE processor
         run: |
-          cmake --build build-pr --parallel 3 --target AcustraPluginTempoReleaseTests
-          ctest --test-dir build-pr --output-on-failure --no-tests=error -R '^Acustra[.]PluginTempoRelease$'
+          cmake --build build-pr --parallel 3 --target AcustraPluginProcessorTests AcustraPluginTempoReleaseTests
+          ctest --test-dir build-pr --output-on-failure --no-tests=error -R '^Acustra[.](PluginProcessor|PluginTempoRelease)$'
