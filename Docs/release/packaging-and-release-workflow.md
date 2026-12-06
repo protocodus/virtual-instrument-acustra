@@ -83,10 +83,11 @@ sums and runs pluginval at strictness level 10 with the fixed seed
 as in CI, and each platform's package set is kept as a workflow artifact for
 seven days (30 for a main build).
 
-The workflow runs on a pull request that changes it, `scripts/`, `cmake/` or
-`CMakeLists.txt`, never signing there; on a manual run of any branch, which
-signs on macOS when the secrets exist and makes no release; and on a pushed
-`v*` tag. After a tag's three jobs pass, a last job checks that every manifest
+Pull requests run the packaging identity tests in the
+[pull request workflow](../../.github/workflows/pull-request.yml).
+The release workflow can also run manually on any branch and signs macOS
+packages when the signing secrets are available. Pushing a `v*` tag starts
+the release process. After a tag's three jobs pass, a last job checks that every manifest
 names the tag's version and the tagged commit built from a clean tree, writes
 one `SHA256SUMS` over all the files, and attaches them to a **draft** GitHub
 release whose notes state each platform's signing and what was validated. To

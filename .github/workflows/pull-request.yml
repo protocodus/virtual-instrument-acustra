@@ -1,0 +1,69 @@
+name: Pull request checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acustra-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dsp:
+    name: DSP contracts (Linux, ASan + UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check distribution identities and packaging
+        run: python3 scripts/test-distribution.py
+
+      - name: Configure sanitized DSP tests
+        run: >-
+          cmake -S . -B build-pr -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DACUSTRA_ENABLE_SANITIZERS=ON -DACUSTRA_BUILD_PLUGIN=OFF
+          -DACUSTRA_BUILD_TOOLS=OFF -DBUILD_TESTING=ON
+
+      - name: Build the Rack C++17 target and selected DSP tests
+        run: >-
+          cmake --build build-pr --parallel 4 --target AcustraDSPCxx17
+          AcustraRoomCaptureTests AcustraRoomAbsorptionTests
+          AcustraPiezoCircuitTests AcustraPiezoPolarityTests AcustraModalTuningTests
+          AcustraExtendedSampleRateTests AcustraStrumDirectionTests
+          AcustraChordJoinPlanTests AcustraDspFuzzReplay
+
+      - name: Run DSP contracts and replay fuzz inputs
+        run: >-
+          ctest --test-dir build-pr --parallel 4 --output-on-failure --no-tests=error
+          -R '^Acustra[.](RoomCapture|RoomAbsorption|PiezoCircuit|PiezoPolarity|ModalTuning|ExtendedSampleRates|StrumDirection|ChordJoinPlan|DspFuzzReplay)$'
+
+  plugin:
+    name: Plug-in processor and host tempo (macOS)
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Configure the native plug-in
+        run: >-
+          cmake -S . -B build-pr -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DACUSTRA_BUILD_UNIVERSAL=OFF -DACUSTRA_BUILD_CLAP=OFF
+          -DACUSTRA_BUILD_TOOLS=OFF -DBUILD_TESTING=ON
+
+      - name: Build and test the JUCE processor
+        run: |
+          cmake --build build-pr --parallel 3 --target AcustraPluginProcessorTests AcustraPluginTempoReleaseTests
+          ctest --test-dir build-pr --output-on-failure --no-tests=error -R '^Acustra[.](PluginProcessor|PluginTempoRelease)$'
