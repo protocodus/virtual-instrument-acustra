@@ -12,12 +12,12 @@
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
 #include <array>
 #include <algorithm>
 #include <cassert>
-#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -1778,6 +1778,11 @@ private:
             std::array<std::array<double, 5>, sections> coefficients {};
             std::array<std::array<double, 2>, sections> stateLeft {}, stateRight {};
             bool enabled { false };
+            // The sections render runs, in order: a flat section ({1, 0, 0,
+            // 0, 0}) passes its input through exactly once its state is at
+            // rest, so it is left out.
+            std::array<std::uint8_t, sections> active {};
+            int activeCount { 0 };
             float gain { 1.0f };
             // The construction's frequencies the last two sections are
             // centred on; 0 leaves that section flat.
@@ -1808,13 +1813,42 @@ private:
         // blend's parallel parts, starting on a group of four. render sums
         // them alike.
         int ordered { 0 };
+        int soundingOrdered { 0 };
+        int soundingCount { 0 };
         bool silent { true };
+        // Samples since the states' last flush (render).
+        static constexpr int flushPeriod = 16;
+        int flushPhase { 0 };
+        static constexpr int groups = capacity / lanes;
+        // How render takes a group of four modes: sounding, resting (advances
+        // states without summing residues), or unheard across every Shape/Wood
+        // at this sample rate (left at rest).
+        enum GroupKind : std::uint8_t { soundingGroup, restingGroup, unheardGroup };
+        std::array<GroupKind, groups> groupKind {};
+        std::array<std::uint8_t, groups> runEnd {};
         CaptureFilter captureFilter {};
+
+        // Whether a mode has residues: one without adds exactly zero.
+        static bool heard(const BodyMode& mode) noexcept
+        {
+            return mode.leftReal != 0.0f || mode.leftImaginary != 0.0f
+                || mode.rightReal != 0.0f || mode.rightImaginary != 0.0f
+                || mode.leftMomentReal != 0.0f || mode.leftMomentImaginary != 0.0f
+                || mode.rightMomentReal != 0.0f || mode.rightMomentImaginary != 0.0f;
+        }
 
         // The first modeCount modes' coefficients, their states kept. Slots
         // past the bank are zero.
         void load(const std::array<BodyMode, bodyModeCount>& modes,
-                  int modeCount, int orderedCount) noexcept;
+                  int modeCount, int orderedCount,
+                  const std::array<bool, groups>& heardGroups) noexcept;
+        void load(const std::array<BodyMode, bodyModeCount>& modes,
+                  int modeCount, int orderedCount) noexcept
+        {
+            std::array<bool, groups> allHeard {};
+            allHeard.fill(true);
+            load(modes, modeCount, orderedCount, allHeard);
+        }
         void reset() noexcept
         {
             real.fill(0.0f);
@@ -1822,6 +1856,7 @@ private:
             momentReal.fill(0.0f);
             momentImaginary.fill(0.0f);
             captureFilter.reset();
+            flushPhase = 0;
             silent = true;
         }
         // Every mode's two-pole state advanced by the force and moment and
@@ -1889,9 +1924,9 @@ private:
     // (BridgeLoad::process), and no string is tuned by this since 1.9.51.
     struct PortMobility
     {
-        std::complex<float> normal {};
-        std::complex<float> transfer {};
-        std::complex<float> parallel {};
+        protocodus::dsp::math::Complex normal {};
+        protocodus::dsp::math::Complex transfer {};
+        protocodus::dsp::math::Complex parallel {};
         bool valid { false };
     };
     [[nodiscard]] PortMobility bridgePortMobility(float frequency,
@@ -2200,6 +2235,8 @@ private:
     std::array<BodyMode, bodyModeCount> bodyModes_ {};
     std::array<BodyConfiguration, 12> bodyConfigurations_ {};
     bool bodyConfigurationsReady_ { false };
+    // Whether any of the twelve sounds a BodyBank group of four modes.
+    std::array<bool, BodyBank::groups> bodyGroupsHeard_ {};
     // What renderBody runs: the two banks above as BodyBank lanes, with
     // their states. Slots past a bank's own modes are all-zero padding
     // (configureBody); their contribution to every sum is exactly zero, so

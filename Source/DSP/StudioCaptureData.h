@@ -8,7 +8,7 @@
 // Common normal-distance arrival is removed; this remains a modal projection,
 // not a complete causal broadband model of microphone propagation.
 #pragma once
-#include <complex>
+#include "ProtocodusDSP/Math/Complex.h"
 
 namespace acustra::detail
 {
@@ -18,7 +18,7 @@ namespace acustra::detail
 inline constexpr int studioGreenOrder = 112;
 inline constexpr double studioPoleScale = 1000.0;
 // Mode order: own A0/T1, joint A0/T1; columns are force and normalized moment.
-inline constexpr std::complex<double> studioConstrainedSource[4][2] = {
+inline constexpr protocodus::dsp::math::Complex studioConstrainedSource[4][2] = {
     {
         { 3.30715605571210277e-05, 2.32063746090991442e-04 },
         { 3.65078180411344599e-06, -9.92704992441951619e-06 }
@@ -37,7 +37,7 @@ inline constexpr std::complex<double> studioConstrainedSource[4][2] = {
     }
 };
 // Free fit: mode, source (plate/hole), input (force/moment).
-inline constexpr std::complex<double> studioFreeSource[4][2][2] = {
+inline constexpr protocodus::dsp::math::Complex studioFreeSource[4][2][2] = {
     {
         {
             { -1.26648053989549523e-04, -3.88913095981728053e-04 },

@@ -35,8 +35,9 @@
 #else
 #define ACUSTRA_HAS_FLOATING_POINT_ENVIRONMENT 0
 #endif
+#if !defined(PH_LIBCPP_NO_LONG_DOUBLE_MATH)
 #include <cmath>
-#include <complex>
+#endif
 #include <cstdlib>
 #include <limits>
 
@@ -638,12 +639,12 @@ std::array<math::Complex, 2> studioLowModeObservation(
         const auto freeSource0 = detail::studioFreeSource[sourceMode][0][input];
         const auto freeSource1 = detail::studioFreeSource[sourceMode][1][input];
         const auto constrained = detail::studioConstrainedSource[sourceMode][input];
-        const auto freeNeck = green[0][0] * math::Complex(freeSource0.real(), freeSource0.imag())
-            + green[0][1] * math::Complex(freeSource1.real(), freeSource1.imag());
+        const auto freeNeck = green[0][0] * freeSource0
+            + green[0][1] * freeSource1;
         // .1 each constrained neck, constrained off-hole, and free neck,
         // multiplied by the declared nominal distance compensation.
         result[static_cast<std::size_t>(input)] = (0.3 * neck + 0.45 * offHole)
-                * math::Complex(constrained.real(), constrained.imag())
+                * constrained
             + 0.3 * freeNeck;
     }
     // Both virtual microphones are symmetric in x for the even plate/hole
@@ -4702,7 +4703,8 @@ void AcustraEngine::configureBody() noexcept
     // g21's own modes are summed in index order, as ever; the parts after
     // them in vector accumulators (BodyBank::render). Shape and Wood keep
     // the same modes in the same slots ringing (sameBodyBank, audit F14).
-    bodyBank_.load(bodyModes_, configuration.count, configuration.ordered);
+    bodyBank_.load(bodyModes_, configuration.count, configuration.ordered,
+                   bodyGroupsHeard_);
     bodyBank_.captureFilter.configure(sampleRate_, configuration.airModeHz,
                                       configuration.midPeakHz);
     configuredBodyShape_ = parameters_.shape;
@@ -4722,6 +4724,11 @@ void AcustraEngine::prepareBodyConfigurations() noexcept
                 static_cast<std::size_t>(3 * shape + material)],
                 static_cast<BodyShape>(shape), static_cast<BodyMaterial>(material),
                 sampleRate_);
+    bodyGroupsHeard_.fill(false);
+    for (const auto& configuration : bodyConfigurations_)
+        for (int index = 0; index < configuration.count; ++index)
+            if (BodyBank::heard(configuration.modes[static_cast<std::size_t>(index)]))
+                bodyGroupsHeard_[static_cast<std::size_t>(index / BodyBank::lanes)] = true;
     bodyConfigurationsReady_ = true;
 }
 
@@ -8884,7 +8891,6 @@ double AcustraEngine::gaussianReleaseStep(double argument,
 {
     // For x >= 28, erfc(x) < exp(-x*x)/(x*sqrt(pi)) < 7e-343,
     // below half the smallest IEEE double subnormal; erfc(-x) rounds to 2.
-    // Retain libm for every near-edge value and other rounding modes.
     if (nearestRounding && std::numeric_limits<double>::is_iec559
         && std::numeric_limits<double>::radix == 2
         && std::numeric_limits<double>::digits == 53
@@ -8893,7 +8899,7 @@ double AcustraEngine::gaussianReleaseStep(double argument,
         if (argument >= 28.0) return 0.0;
         if (argument <= -28.0) return 1.0;
     }
-    return 0.5 * std::erfc(argument);
+    return 0.5 * math::Erfc(argument);
 }
 
 double AcustraEngine::writePickRelease(StringLoop& loop, int length, float height,
@@ -13649,7 +13655,12 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
             : detail::balancedOriginalCaptureSection(
                   detail::captureVoicingSections[slot]);
         const auto kind = section.kind;
-        const double frequency = section.frequencyHz;
+        // Guard RBJ pole design below Nyquist (0.45 * sampleRate). Acustra's
+        // existing capture-voicing sections reach at most 1400 Hz (below
+        // 0.45 * 8000 = 3600 Hz), so no section is altered at any supported
+        // host rate; this prevents sign inversions if higher bands are added.
+        const double frequency = std::min(static_cast<double>(section.frequencyHz),
+                                          0.45 * sampleRate);
         const double gainDb = section.gainDb;
         const double q = section.q;
         const double amplitude = math::Pow(10.0, gainDb / 40.0);
@@ -13684,6 +13695,18 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
             };
         }
     }
+    // A section made flat while its state still holds a past response
+    // keeps rendering, as it always did, until a later configure.
+    activeCount = 0;
+    for (int index = 0; index < sections; ++index)
+    {
+        const auto slot = static_cast<std::size_t>(index);
+        const bool flat = coefficients[slot] == std::array<double, 5> { 1.0, 0.0, 0.0, 0.0, 0.0 }
+            && stateLeft[slot] == std::array<double, 2> {}
+            && stateRight[slot] == std::array<double, 2> {};
+        if (!flat)
+            active[static_cast<std::size_t>(activeCount++)] = static_cast<std::uint8_t>(index);
+    }
 }
 
 void AcustraEngine::BodyBank::CaptureFilter::render(BodyOutput& output) noexcept
@@ -13691,9 +13714,9 @@ void AcustraEngine::BodyBank::CaptureFilter::render(BodyOutput& output) noexcept
     if (!enabled)
         return;
     using Double2 = math::Double2;
-    for (int index = 0; index < sections; ++index)
+    for (int index = 0; index < activeCount; ++index)
     {
-        const auto slot = static_cast<std::size_t>(index);
+        const auto slot = static_cast<std::size_t>(active[static_cast<std::size_t>(index)]);
         const auto& c = coefficients[slot];
         const Double2 input = Double2::Of(static_cast<double>(output.left),
                                           static_cast<double>(output.right));
@@ -13719,10 +13742,48 @@ void AcustraEngine::BodyBank::CaptureFilter::render(BodyOutput& output) noexcept
 }
 
 void AcustraEngine::BodyBank::load(const std::array<BodyMode, bodyModeCount>& modes,
-                                   int modeCount, int orderedCount) noexcept
+                                   int modeCount, int orderedCount,
+                                   const std::array<bool, groups>& heardGroups) noexcept
 {
+    const auto sounds = [&modes] (int index)
+    {
+        return heard(modes[static_cast<std::size_t>(index)]);
+    };
     count = std::clamp(modeCount, 0, bodyModeCount);
     ordered = std::clamp(orderedCount, 0, count);
+    const auto groupHeard = [&heardGroups] (int index)
+    {
+        return heardGroups[static_cast<std::size_t>(index / lanes)];
+    };
+    soundingOrdered = ordered;
+    while (soundingOrdered > 0 && !groupHeard(soundingOrdered - 1)
+           && !sounds(soundingOrdered - 1))
+        --soundingOrdered;
+    soundingCount = count;
+    const int parallel = (ordered + lanes - 1) / lanes * lanes;
+    while (soundingCount > parallel && !groupHeard(soundingCount - 1)
+           && !sounds(soundingCount - 1))
+        --soundingCount;
+    for (int group = 0; group < groups; ++group)
+    {
+        const auto slot = static_cast<std::size_t>(group);
+        bool groupSilent = true;
+        for (int index = group * lanes; index < (group + 1) * lanes; ++index)
+        {
+            const bool activeSlot = index < ordered
+                || (index >= parallel && index < count);
+            groupSilent = groupSilent && (!activeSlot || !sounds(index));
+        }
+        groupKind[slot] = !groupSilent ? soundingGroup
+            : heardGroups[slot] ? restingGroup : unheardGroup;
+    }
+    for (int group = groups - 1; group >= 0; --group)
+    {
+        const auto slot = static_cast<std::size_t>(group);
+        runEnd[slot] = static_cast<std::uint8_t>(group + 1 < groups
+                && groupKind[slot + 1] == groupKind[slot]
+            ? runEnd[slot + 1] : group + 1);
+    }
     for (int index = 0; index < capacity; ++index)
     {
         const auto slot = static_cast<std::size_t>(index);
@@ -13737,7 +13798,8 @@ void AcustraEngine::BodyBank::load(const std::array<BodyMode, bodyModeCount>& mo
         leftMomentImaginary[slot] = mode.leftMomentImaginary;
         rightMomentReal[slot] = mode.rightMomentReal;
         rightMomentImaginary[slot] = mode.rightMomentImaginary;
-        if (index >= count)
+        if (index >= soundingCount || (index >= soundingOrdered && index < ordered)
+            || groupKind[slot / lanes] == unheardGroup)
             real[slot] = imaginary[slot] = momentReal[slot] = momentImaginary[slot] = 0.0f;
     }
 }
@@ -13750,13 +13812,16 @@ void AcustraEngine::BodyBank::load(const std::array<BodyMode, bodyModeCount>& mo
 // at a time instead, each of some 150 additions waited on the one before.
 // That order differs from a single running sum by float rounding only, under
 // -119 dBFS on every preset demo; the scalar path below keeps the same lanes.
-// Only modes below count are summed; lanes past it are zero padding.
+// Only modes below soundingCount are summed; lanes past it are zero padding.
 AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float moment) noexcept
 {
     if (silent && force == 0.0f && moment == 0.0f)
         return {};
     silent = false;
     BodyOutput output;
+    const bool flushing = ++flushPhase >= flushPeriod;
+    if (flushing)
+        flushPhase = 0;
 #if defined(__clang__) || defined(__GNUC__)
     typedef float Vector __attribute__((vector_size(16), aligned(4), may_alias));
     typedef std::int32_t Mask __attribute__((vector_size(16), aligned(4), may_alias));
@@ -13770,25 +13835,25 @@ AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float mom
     {
         __builtin_memcpy(values.data() + index, &value, sizeof(value));
     };
-    // IEEE binary32 magnitude bits increase with finite positive value.
-    // 0x0da24260 is exactly the float 1e-30 threshold; equality is retained.
-    // NaN/Inf magnitudes lie above it, while either zero sign flushes to +0.
-    const auto flush = [] (Vector value)
-    {
-        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
-                      "body state flush requires IEEE binary32");
-        const Mask bits = reinterpret_cast<Mask>(value);
-        const Mask magnitude = bits & 0x7fffffff;
-        const Mask tiny = magnitude < 0x0da24260;
-        return reinterpret_cast<Vector>(bits & ~tiny);
-    };
     const Vector forceLanes = { force, force, force, force };
     const Vector momentLanes = { moment, moment, moment, moment };
+    const auto rest = [&] (int index)
+    {
+        const Vector pr = load(poleReal, index);
+        const Vector pim = load(poleImaginary, index);
+        const Vector re = load(real, index);
+        const Vector im = load(imaginary, index);
+        const Vector mr = load(momentReal, index);
+        const Vector mi = load(momentImaginary, index);
+        store(real, index, forceLanes + pr * re - pim * im);
+        store(imaginary, index, pim * re + pr * im);
+        store(momentReal, index, momentLanes + pr * mr - pim * mi);
+        store(momentImaginary, index, pim * mr + pr * mi);
+    };
     Vector leftSum = { 0.0f, 0.0f, 0.0f, 0.0f };
     Vector rightSum = { 0.0f, 0.0f, 0.0f, 0.0f };
-    // One group of four modes. Only a last, partial group masks off its
-    // padding lanes' parts, so the full groups run without the test.
-    const auto group = [&] (int index, bool partial)
+    // The first `valid` lanes of a group advanced and summed.
+    const auto add = [&] (int index, int valid)
     {
         const Vector pr = load(poleReal, index);
         const Vector pim = load(poleImaginary, index);
@@ -13810,31 +13875,92 @@ AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float mom
             - load(rightImaginary, index) * nextImaginary
             + load(rightMomentReal, index) * nextMomentReal
             - load(rightMomentImaginary, index) * nextMomentImaginary;
-        store(real, index, flush(nextReal));
-        store(imaginary, index, flush(nextImaginary));
-        store(momentReal, index, flush(nextMomentReal));
-        store(momentImaginary, index, flush(nextMomentImaginary));
-        if (partial)
+        store(real, index, nextReal);
+        store(imaginary, index, nextImaginary);
+        store(momentReal, index, nextMomentReal);
+        store(momentImaginary, index, nextMomentImaginary);
+        if (valid < lanes)
         {
             const Mask lane = { 0, 1, 2, 3 };
-            const Mask summed = lane < (count - index);
+            const Mask summed = lane < valid;
             leftPart = reinterpret_cast<Vector>(reinterpret_cast<Mask>(leftPart) & summed);
             rightPart = reinterpret_cast<Vector>(reinterpret_cast<Mask>(rightPart) & summed);
         }
         leftSum += leftPart;
         rightSum += rightPart;
     };
-    const int whole = count / lanes * lanes;
-    for (int index = 0; index < whole; index += lanes)
-        group(index, false);
-    if (whole < count)
-        group(whole, true);
+    const auto runs = [&] (int index, int limit)
+    {
+        while (index < limit)
+        {
+            const auto slot = static_cast<std::size_t>(index) / lanes;
+            const GroupKind kind = groupKind[slot];
+            const int end = std::min(static_cast<int>(runEnd[slot]) * lanes, limit);
+            if (kind == unheardGroup)
+                index = end;
+            else if (kind == restingGroup)
+                for (; index < end; index += lanes)
+                    rest(index);
+            else
+                for (; index < end; index += lanes)
+                    add(index, lanes);
+        }
+    };
+    const int fullOrdered = soundingOrdered / lanes * lanes;
+    runs(0, fullOrdered);
+    if (fullOrdered < soundingOrdered)
+    {
+        const auto tailKind = groupKind[static_cast<std::size_t>(fullOrdered / lanes)];
+        if (tailKind == restingGroup)
+            rest(fullOrdered);
+        else if (tailKind == soundingGroup)
+            add(fullOrdered, soundingOrdered - fullOrdered);
+    }
+    const int parallel = (ordered + lanes - 1) / lanes * lanes;
+    const int fullCount = std::max(parallel, soundingCount / lanes * lanes);
+    runs(parallel, fullCount);
+    if (fullCount < soundingCount)
+    {
+        const auto tailKind = groupKind[static_cast<std::size_t>(fullCount / lanes)];
+        if (tailKind == restingGroup)
+            rest(fullCount);
+        else if (tailKind == soundingGroup)
+            add(fullCount, soundingCount - fullCount);
+    }
     output.left = 2.0f * ((leftSum[0] + leftSum[1]) + (leftSum[2] + leftSum[3]));
     output.right = 2.0f * ((rightSum[0] + rightSum[1]) + (rightSum[2] + rightSum[3]));
+    if (flushing)
+    {
+        // IEEE binary32 magnitude bits increase with finite positive value.
+        // 0x0da24260 is exactly the float 1e-30 threshold; equality is
+        // retained. NaN/Inf magnitudes lie above it, while either zero sign
+        // flushes to +0.
+        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
+                      "body state flush requires IEEE binary32");
+        const auto flush = [&] (Lanes& values, int index)
+        {
+            const Mask bits = reinterpret_cast<Mask>(load(values, index));
+            const Mask magnitude = bits & 0x7fffffff;
+            const Mask tiny = magnitude < 0x0da24260;
+            store(values, index, reinterpret_cast<Vector>(bits & ~tiny));
+        };
+        for (int index = 0; index < soundingCount; index += lanes)
+        {
+            flush(real, index);
+            flush(imaginary, index);
+            flush(momentReal, index);
+            flush(momentImaginary, index);
+        }
+    }
 #else
     std::array<float, lanes> leftSum {}, rightSum {};
-    for (int index = 0; index < count; ++index)
+    for (int index = 0; index < soundingCount; ++index)
     {
+        if (index >= soundingOrdered && index < ordered)
+            continue;
+        const auto kind = groupKind[static_cast<std::size_t>(index / lanes)];
+        if (kind == unheardGroup)
+            continue;
         const auto i = static_cast<std::size_t>(index);
         const float nextReal = force + poleReal[i] * real[i] - poleImaginary[i] * imaginary[i];
         const float nextImaginary = poleImaginary[i] * real[i] + poleReal[i] * imaginary[i];
@@ -13842,20 +13968,70 @@ AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float mom
                                    - poleImaginary[i] * momentImaginary[i];
         const float nextMomentImaginary = poleImaginary[i] * momentReal[i]
                                         + poleReal[i] * momentImaginary[i];
-        leftSum[i % lanes] += leftReal[i] * nextReal - leftImaginary[i] * nextImaginary
-            + leftMomentReal[i] * nextMomentReal - leftMomentImaginary[i] * nextMomentImaginary;
-        rightSum[i % lanes] += rightReal[i] * nextReal - rightImaginary[i] * nextImaginary
-            + rightMomentReal[i] * nextMomentReal - rightMomentImaginary[i] * nextMomentImaginary;
-        real[i] = math::Abs(nextReal) < 1.0e-30f ? 0.0f : nextReal;
-        imaginary[i] = math::Abs(nextImaginary) < 1.0e-30f ? 0.0f : nextImaginary;
-        momentReal[i] = math::Abs(nextMomentReal) < 1.0e-30f ? 0.0f : nextMomentReal;
-        momentImaginary[i] = math::Abs(nextMomentImaginary) < 1.0e-30f
-            ? 0.0f : nextMomentImaginary;
+        if (kind == soundingGroup)
+        {
+            leftSum[i % lanes] += leftReal[i] * nextReal - leftImaginary[i] * nextImaginary
+                + leftMomentReal[i] * nextMomentReal - leftMomentImaginary[i] * nextMomentImaginary;
+            rightSum[i % lanes] += rightReal[i] * nextReal - rightImaginary[i] * nextImaginary
+                + rightMomentReal[i] * nextMomentReal - rightMomentImaginary[i] * nextMomentImaginary;
+        }
+        real[i] = nextReal;
+        imaginary[i] = nextImaginary;
+        momentReal[i] = nextMomentReal;
+        momentImaginary[i] = nextMomentImaginary;
     }
     output.left = 2.0f * ((leftSum[0] + leftSum[1]) + (leftSum[2] + leftSum[3]));
     output.right = 2.0f * ((rightSum[0] + rightSum[1]) + (rightSum[2] + rightSum[3]));
+    if (flushing)
+    {
+        const auto flushed = [] (float value)
+        {
+            return math::Abs(value) < 1.0e-30f ? 0.0f : value;
+        };
+        for (int index = 0; index < soundingCount; ++index)
+        {
+            const auto i = static_cast<std::size_t>(index);
+            real[i] = flushed(real[i]);
+            imaginary[i] = flushed(imaginary[i]);
+            momentReal[i] = flushed(momentReal[i]);
+            momentImaginary[i] = flushed(momentImaginary[i]);
+        }
+    }
 #endif
     captureFilter.render(output);
+    if (force == 0.0f && moment == 0.0f && output.left == 0.0f && output.right == 0.0f)
+    {
+        bool quiet = true;
+        for (int i = 0; i < soundingCount; ++i)
+        {
+            if (i >= soundingOrdered && i < ordered)
+                continue;
+            const auto slot = static_cast<std::size_t>(i);
+            if (real[slot] != 0.0f || imaginary[slot] != 0.0f
+                || momentReal[slot] != 0.0f || momentImaginary[slot] != 0.0f)
+            {
+                quiet = false;
+                break;
+            }
+        }
+        if (quiet && captureFilter.enabled)
+        {
+            for (int i = 0; i < captureFilter.activeCount; ++i)
+            {
+                const auto slot = static_cast<std::size_t>(
+                    captureFilter.active[static_cast<std::size_t>(i)]);
+                if (captureFilter.stateLeft[slot][0] != 0.0
+                    || captureFilter.stateLeft[slot][1] != 0.0
+                    || captureFilter.stateRight[slot][0] != 0.0
+                    || captureFilter.stateRight[slot][1] != 0.0)
+                {
+                    quiet = false;
+                    break;
+                }
+            }
+        }
+        silent = quiet;
+    }
     // The mono microphone's sum is the right channel's: configureBody gives
     // them the same residues.
     output.upper = output.right;

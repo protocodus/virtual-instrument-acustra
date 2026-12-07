@@ -182,7 +182,7 @@ void testAlignedIncrementScratchPreservesWorkAndCompleteState()
     }
 }
 
-void testGaussianReleaseStepMatchesLibmAtRoundingBoundaries()
+void testGaussianReleaseStepUsesFastMathWithinTolerance()
 {
     const int previousRounding = std::fegetround();
 #if defined(__SSE2__)
@@ -191,16 +191,22 @@ void testGaussianReleaseStepMatchesLibmAtRoundingBoundaries()
 #else
     constexpr std::array<unsigned, 1> flushModes { 0u };
 #endif
-    // Use a runtime function pointer so the reference calls this toolchain's
-    // libm under each selected mode, rather than folding constant arguments.
+    // gaussianReleaseStep uses ProtocodusDSP::math::Erfc instead of libm
+    // std::erfc so Reason/C++17 builds emit zero libm symbols; verify exact
+    // bit match against FastMath::Erfc (including the -28/+28 saturation edges)
+    // and agreement within 1e-14 relative error against native libm erfc.
     double (*volatile nativeErfc)(double) = std::erfc;
     const auto check = [&](double argument)
     {
-        const double reference = 0.5 * nativeErfc(argument);
+        const double fastReference = 0.5 * protocodus::dsp::math::Erfc(argument);
         const double result = Access::gaussianStep(argument,
             std::fegetround() == FE_TONEAREST);
-        expect(std::memcmp(&result, &reference, sizeof(double)) == 0,
-               "Gaussian release saturation changed native erfc bits");
+        expect(std::memcmp(&result, &fastReference, sizeof(double)) == 0,
+               "Gaussian release saturation changed FastMath::Erfc bits");
+        const double reference = 0.5 * nativeErfc(argument);
+        const double scale = std::max(1.0e-300, std::abs(reference));
+        expect(std::abs(result - reference) <= 1.0e-14 * scale,
+               "Gaussian release FastMath::Erfc drifted from native erfc");
     };
     for (const auto flushMode : flushModes)
     {
@@ -1294,7 +1300,7 @@ void testRapidTremoloAudioRemainsBoundedAndBlockExact()
 int main()
 {
     testAlignedIncrementScratchPreservesWorkAndCompleteState();
-    testGaussianReleaseStepMatchesLibmAtRoundingBoundaries();
+    testGaussianReleaseStepUsesFastMathWithinTolerance();
     testBoundsMeanAndForceTracking();
     testExplicitPerformanceAndResetBoundaries();
     testContinuousCommandForceAndMemory();

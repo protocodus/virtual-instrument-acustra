@@ -169,7 +169,7 @@ struct AcustraEngineTestAccess
     static double bridgeDecay(const AcustraEngine& engine, double f, double f0, int string)
     {
         const auto y = engine.bridgePortMobility(static_cast<float>(f), string).normal;
-        const std::complex<double> mobility(y.real(), y.imag());
+        const std::complex<double> mobility(y.Real(), y.Imag());
         const double port = 1.0
             / engine.voices_[static_cast<std::size_t>(string)].characteristicImpedance;
         return -20.0 * std::log10(std::abs((port - mobility) / (port + mobility))) * f0;
@@ -847,8 +847,8 @@ struct AcustraEngineTestAccess
     {
         const auto port = engine.bridgePortMobility(static_cast<float>(frequency),
                                                     string);
-        return { std::complex<double>(port.normal.real(), port.normal.imag()),
-                 std::complex<double>(port.parallel.real(), port.parallel.imag()) };
+        return { std::complex<double>(port.normal.Real(), port.normal.Imag()),
+                 std::complex<double>(port.parallel.Real(), port.parallel.Imag()) };
     }
 
     // The stiffness the string's dispersion was designed for at its stop.

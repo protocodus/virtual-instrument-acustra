@@ -36,7 +36,10 @@ struct AcustraEngineTestAccess
         return std::complex<double>(e.bodyBank_.leftReal[slot], e.bodyBank_.leftImaginary[slot]) - right;
     }
     static std::complex<float> port(const AcustraEngine& e, float f, int string)
-    { return e.bridgePortMobility(f, string).normal; }
+    {
+        const auto normal = e.bridgePortMobility(f, string).normal;
+        return { static_cast<float>(normal.Real()), static_cast<float>(normal.Imag()) };
+    }
     static double radius(const AcustraEngine& e, int i)
     { return std::hypot(double(e.bodyBank_.poleReal[std::size_t(i)]), double(e.bodyBank_.poleImaginary[std::size_t(i)])); }
     static int count(const AcustraEngine& e) { return e.bodyBank_.count; }

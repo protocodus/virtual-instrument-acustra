@@ -37,10 +37,12 @@ struct AcustraEngineTestAccess
     static float phase(const AcustraEngine& e, float f, int string)
     {
         const auto port = e.bridgePortMobility(f, string);
+        const std::complex<float> normal(static_cast<float>(port.normal.Real()),
+                                         static_cast<float>(port.normal.Imag()));
         const float admittance = 1.0f
             / e.voices_[static_cast<std::size_t>(string)].characteristicImpedance;
         const float omega = 2.0f * std::acos(-1.0f) * f / static_cast<float>(e.sampleRate_);
-        return -std::arg((admittance - port.normal) / (admittance + port.normal)) / omega;
+        return -std::arg((admittance - normal) / (admittance + normal)) / omega;
     }
     static bool rebasePending(const AcustraEngine& e)
     { return e.bridgeDerivativesCrossRelease_ || e.bridgeDerivativesCrossConfigure_; }
@@ -67,6 +69,16 @@ struct AcustraEngineTestAccess
     // The radiation bank's microphones for one input sample.
     static auto body(AcustraEngine& e, float force, float moment)
     { return e.renderBody(force, moment); }
+    static void loadConstruction(AcustraEngine& e, BodyShape shape, BodyMaterial wood, bool allHeard)
+    {
+        const auto& c = e.bodyConfigurations_[
+            3 * static_cast<std::size_t>(shape) + static_cast<std::size_t>(wood)];
+        if (allHeard)
+            e.bodyBank_.load(c.modes, c.count, c.ordered);
+        else
+            e.bodyBank_.load(c.modes, c.count, c.ordered, e.bodyGroupsHeard_);
+        e.bodyBank_.captureFilter.configure(e.sampleRate_, c.airModeHz, c.midPeakHz);
+    }
     // The body bank's digital pole in slot i, as {real, imaginary}.
     static std::array<double, 2> bodyPole(const AcustraEngine& e, int i)
     { return { e.bodyBank_.poleReal[std::size_t(i)], e.bodyBank_.poleImaginary[std::size_t(i)] }; }
@@ -81,7 +93,10 @@ struct AcustraEngineTestAccess
     }
     // The normal port a string drains into: the bridge at its lever arm.
     static std::complex<float> port(const AcustraEngine& e, float f, int string)
-    { return e.bridgePortMobility(f, string).normal; }
+    {
+        const auto normal = e.bridgePortMobility(f, string).normal;
+        return { static_cast<float>(normal.Real()), static_cast<float>(normal.Imag()) };
+    }
     // The frequencies of the tuning table's first `ordered` modes: steel's
     // own bridge modes (B's), which sit on their radiation's poles.
     static std::vector<float> ownBridgePoles(const AcustraEngine& e)
@@ -1732,10 +1747,56 @@ void testAnchorMapIsSharedAcrossFittedBanks()
     expect(worst < 3e-7, "the joint body anchor depends on its fitted row index");
 }
 
+void testBodySwitchesPreserveTrailingModeStateBitIdentically()
+{
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+    {
+        auto skipped = std::make_unique<Engine>();
+        auto allSlots = std::make_unique<Engine>();
+        acustra::EngineParameters p;
+        p.shape = acustra::BodyShape::Jumbo;
+        p.bodyMaterial = acustra::BodyMaterial::Spruce;
+        skipped->setParameters(p);
+        allSlots->setParameters(p);
+        skipped->prepare(rate, 64);
+        allSlots->prepare(rate, 64);
+
+        Access::loadConstruction(*skipped, acustra::BodyShape::Jumbo, acustra::BodyMaterial::Spruce, false);
+        Access::loadConstruction(*allSlots, acustra::BodyShape::Jumbo, acustra::BodyMaterial::Spruce, true);
+
+        const auto drive = [&] (int count, std::uint32_t seedOffset)
+        {
+            std::uint32_t state = 0x13579bdfu + seedOffset;
+            for (int n = 0; n < count; ++n)
+            {
+                state = state * 1664525u + 1013904223u;
+                const float f = static_cast<float>(static_cast<std::int32_t>(state)) * 1.0e-10f;
+                const float m = 0.25f * f;
+                const auto a = Access::body(*skipped, f, m);
+                const auto b = Access::body(*allSlots, f, m);
+                expect(std::memcmp(&a.left, &b.left, sizeof(float)) == 0
+                           && std::memcmp(&a.right, &b.right, sizeof(float)) == 0,
+                       "body skipping changed output across construction switches");
+            }
+        };
+
+        drive(256, 0u);
+        // Switch through Parlor (which leaves trailing continuation slots silent)
+        // and back to Jumbo; states kept in resting slots must match keeping all slots active.
+        Access::loadConstruction(*skipped, acustra::BodyShape::Parlor, acustra::BodyMaterial::Mahogany, false);
+        Access::loadConstruction(*allSlots, acustra::BodyShape::Parlor, acustra::BodyMaterial::Mahogany, true);
+        drive(256, 1000u);
+        Access::loadConstruction(*skipped, acustra::BodyShape::Jumbo, acustra::BodyMaterial::Spruce, false);
+        Access::loadConstruction(*allSlots, acustra::BodyShape::Jumbo, acustra::BodyMaterial::Spruce, true);
+        drive(512, 2000u);
+    }
+}
+
 int main()
 {
     testLowBridgeParticipationFollowsTheCoupledBox();
     testAnchorMapIsSharedAcrossFittedBanks();
+    testBodySwitchesPreserveTrailingModeStateBitIdentically();
     testPlateModesKeepTheirPeakMobilityAcrossShapes();
     testOriginalAirDecayIsLocalized();
     testRadiationContinuesAboveTheFittedBand();

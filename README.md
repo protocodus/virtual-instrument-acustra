@@ -39,6 +39,17 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.73 — 2026-12-07 — silent stage bypassing and portable erfc
+
+- Body and capture processing now bypass silent groups and flat sections
+  while preserving ringing states across all body shape and wood switches, and
+  capture pole frequencies carry a defensive `0.45 * fs` guard (no effect on
+  existing contours up to 1400 Hz).
+- Repeated-pluck release saturation uses shared portable `Erfc` math rather
+  than calling libm `std::erfc`.
+- All eight 48 kHz preset demos render bit-for-bit identically (at 24-bit) to
+  `1.9.72`.
+
 ### 1.9.72 — 2026-12-07 — exact output-stage ceiling and shared DSP core
 
 - The output stage now clamps every limited output sample strictly at
