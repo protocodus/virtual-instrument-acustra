@@ -20,10 +20,14 @@ int main(){
    // this conservative input-scaled bound follows from arithmetic precision,
    // not a measured overshoot. The double running sum contributes <1e-9
    // output error over these40000 updates (40000*2^-52*100/window).
+   // OutputStage v0.24.0 also clamps each output sample independently at
+   // +/-kCeiling, so when f[0] hits the ceiling clamp while f[1] = -0.25*f[0]
+   // remains below it, f[1] tracks -0.25 * preClampF0 rather than -0.25 * f[0],
+   // differing by up to 0.25 * ceilingRoundoff; unclamped frames stay exact.
    const float ceilingRoundoff = 4 * std::numeric_limits<float>::epsilon()
        * (100.f + protocodus::OutputStage<2>::kCeiling) + 1e-9f;
    unsigned random=173;
-   for(int i=0;i<40000;++i){random=1664525u*random+1013904223u;float x=(float(int(random>>8)-8388608)/8388608.f)*((i%1000)<20?100.f:3.f);std::array<float,2> f{x,-.25f*x};stage->Process(f);if(std::abs(f[0])>protocodus::OutputStage<2>::kCeiling+ceilingRoundoff||std::abs(f[1])>protocodus::OutputStage<2>::kCeiling+ceilingRoundoff){std::cerr.precision(12);std::cerr<<"rate "<<rate<<" guard "<<guard<<" frame "<<i<<" peak "<<f[0]<<" ceiling "<<protocodus::OutputStage<2>::kCeiling<<"\n";check(false,"sample ceiling exceeded");}check(f[1]==-.25f*f[0],"stereo image not linked");}
+   for(int i=0;i<40000;++i){random=1664525u*random+1013904223u;float x=(float(int(random>>8)-8388608)/8388608.f)*((i%1000)<20?100.f:3.f);std::array<float,2> f{x,-.25f*x};stage->Process(f);if(std::abs(f[0])>protocodus::OutputStage<2>::kCeiling||std::abs(f[1])>protocodus::OutputStage<2>::kCeiling){std::cerr.precision(12);std::cerr<<"rate "<<rate<<" guard "<<guard<<" frame "<<i<<" peak "<<f[0]<<" ceiling "<<protocodus::OutputStage<2>::kCeiling<<"\n";check(false,"sample ceiling exceeded");}const bool clamped=std::abs(f[0])==protocodus::OutputStage<2>::kCeiling;check(clamped?std::abs(f[1]-(-.25f*f[0]))<=0.25f*ceilingRoundoff:f[1]==-.25f*f[0],"stereo image not linked");}
    stage->Reset();auto fresh=std::make_unique<protocodus::OutputStage<2>>();fresh->Prepare(rate,guard?protocodus::kVuGuard:protocodus::CompressorSettings{});
    for(int i=0;i<delay+100;++i){std::array<float,2> a{.01f*float(i%3),-.002f},b=a;stage->Process(a);fresh->Process(b);check(a==b,"reset not identical to fresh output stage");}
   }

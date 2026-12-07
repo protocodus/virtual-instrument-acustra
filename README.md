@@ -39,6 +39,20 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.72 — 2026-12-07 — exact output-stage ceiling and shared DSP core
+
+- The output stage now clamps every limited output sample strictly at
+  `-1.5 dBFS` (`kCeiling`) rather than letting floating-point gain rounding
+  step 1 ULP over.
+- String dispersion allpasses, bending and constant string loss, Thiran
+  fractional-delay design, smoothing and SIMD/complex/transcendental paths
+  now share the portfolio DSP implementation. Compared against `1.9.71`'s
+  committed preset demos, all eight peaks stay within 0.02 dB (`-2.3` to
+  `-11.5 dBFS`); five demos (`01`, `03`, `04`, `05`, `08`) match to `-111.6`
+  to `-121.3 dBFS` RMS (`-88.5` to `-95.7 dBFS` peak difference), while `02`,
+  `06`, and `07` match to `-71.8` to `-77.6 dBFS` RMS (`-42.8 dBFS` peak
+  difference).
+
 ### 1.9.71 — 2026-12-01 — the top strings' overtones no longer ring
 
 - From 1.9.9 a string's two planes sounded 0.75 cent apart, a size chosen

@@ -5,9 +5,9 @@
 #pragma once
 
 #include "CaptureVoicingData.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace acustra::detail
 {
@@ -144,8 +144,10 @@ inline float microphoneTiltGain(float frequency) noexcept
 {
     const float boundedFrequency = std::clamp(frequency, 60.0f, 10000.0f);
     const float db = microphoneTiltDbPerOctave
-        * std::log2(boundedFrequency / microphoneTiltPivotHz);
-    return std::pow(10.0f, db / 20.0f);
+        * static_cast<float>(protocodus::dsp::math::Log2(
+            static_cast<double>(boundedFrequency / microphoneTiltPivotHz)));
+    return static_cast<float>(
+        protocodus::dsp::math::DecibelsToGain(static_cast<double>(db)));
 }
 
 } // namespace acustra::detail

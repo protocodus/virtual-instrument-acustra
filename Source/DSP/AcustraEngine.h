@@ -10,6 +10,8 @@
 #include "OutputStage.h"
 #include "GuitarNoises.h"
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
+#include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
 #include <array>
@@ -219,7 +221,7 @@ public:
     // sanitation as prepare(), including its default for an invalid rate.
     [[nodiscard]] static int outputLatencyForRate(double sampleRate) noexcept
     {
-        if (!std::isfinite(sampleRate) || sampleRate <= 0.0)
+        if (!protocodus::dsp::math::IsFinite(sampleRate) || sampleRate <= 0.0)
             sampleRate = 48000.0;
         return outputLatency + protocodus::OutputStage<2>::DelayFor(
             std::clamp(sampleRate, 8000.0, maximumSupportedSampleRate));
@@ -760,28 +762,9 @@ private:
     using OnePole = OnePoleState<float>;
     using StringLossShelf = OnePoleState<double>;
 
-    // Direct-form arithmetic error is amplified by the same all-pole
-    // denominator that delays the wave. Its poles approach 1 at high
-    // engine rates. Retain the same coefficients, cascade and float line,
-    // while carrying each section's arithmetic and history in double.
-    struct SecondOrderAllpass
-    {
-        double x1 { 0.0f };
-        double x2 { 0.0f };
-        double y1 { 0.0f };
-        double y2 { 0.0f };
-        double process(double input, float a1, float a2) noexcept
-        {
-            const double output = a2 * input + a1 * x1 + x2
-                               - a1 * y1 - a2 * y2;
-            x2 = x1;
-            x1 = input;
-            y2 = y1;
-            y1 = output;
-            return output;
-        }
-        void reset() noexcept { x1 = x2 = y1 = y2 = 0.0f; }
-    };
+    // Difference-form 2nd-order allpass in double precision preserving exact
+    // H(1) = 1 even across live dispersion retuning, alignof <= 8.
+    using SecondOrderAllpass = protocodus::dsp::filters::SecondOrderAllpass<double>;
 
     struct FixedDerivative
     {

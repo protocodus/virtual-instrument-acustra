@@ -1,7 +1,7 @@
 #include "AcustraPerformer.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 
 namespace acustra
@@ -49,7 +49,7 @@ int curvedStrumDelay(int string, int first, int last, bool upstroke,
     // Keep the existing measured traversal range and exact endpoints. Only
     // the interior timing changes; physical gaps, MIDI onset, host latency
     // and the engine's common stroke-speed/rhythm constraint are retained.
-    return static_cast<int>(std::lround(progress * static_cast<float>(spanSamples)));
+    return static_cast<int>(protocodus::dsp::math::Lround(progress * static_cast<float>(spanSamples)));
 }
 
 // A continuous gesture, whose next value supersedes it: pitch bend,
@@ -91,12 +91,12 @@ bool dispatchable(const std::uint8_t* data, int size) noexcept
 
 int Performer::gatherWindowSamples(double sampleRate) noexcept
 {
-    return static_cast<int>(std::lround(chordGatherSeconds * sampleRate));
+    return static_cast<int>(protocodus::dsp::math::Lround(chordGatherSeconds * sampleRate));
 }
 
 int Performer::fingerLookaheadSamples(double sampleRate) noexcept
 {
-    return static_cast<int>(std::lround(AcustraEngine::fingerLookaheadSeconds * sampleRate));
+    return static_cast<int>(protocodus::dsp::math::Lround(AcustraEngine::fingerLookaheadSeconds * sampleRate));
 }
 
 Performer::Performer() noexcept
@@ -712,7 +712,7 @@ void Performer::flushStroke(StrokeMode strokeMode, bool strumKey,
                         : std::numeric_limits<float>::max();
                     const auto scattered = [&](int string)
                     {
-                        return static_cast<int>(std::lround(std::min(
+                        return static_cast<int>(protocodus::dsp::math::Lround(std::min(
                             place[static_cast<std::size_t>(string)] - earliest, latest)));
                     };
                     for (int index = 0; index < pendingNoteOnCount_; ++index)

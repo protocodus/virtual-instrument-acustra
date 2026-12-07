@@ -1,8 +1,10 @@
 #pragma once
 
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 
 namespace acustra
@@ -41,8 +43,10 @@ public:
     void trigger(GuitarNoise gesture, float velocity, int channel, double rate) noexcept
     {
         const auto index = static_cast<std::size_t>(gesture);
-        if (index >= profiles.size() || !(velocity > 0.0f) || !std::isfinite(velocity)
-            || !std::isfinite(rate) || rate < 8000.0 || rate > 768000.0)
+        if (index >= profiles.size() || !(velocity > 0.0f)
+            || !protocodus::dsp::math::IsFinite(velocity)
+            || !protocodus::dsp::math::IsFinite(rate)
+            || rate < 8000.0 || rate > 768000.0)
             return;
         const auto& profile = profiles[index];
         const float strength = std::min(velocity, 1.0f);
@@ -114,7 +118,7 @@ public:
         const double a = voice.slow, b = voice.fast;
         const double energy = a / (2.0 - a) + b / (2.0 - b)
             - 2.0 * a * b / (a + b - a * b);
-        voice.noiseGain = static_cast<float>(std::sqrt(3.0 / energy));
+        voice.noiseGain = static_cast<float>(protocodus::dsp::math::Sqrt(3.0 / energy));
         voice.phase = 0.5f + 0.5f * draw(voice.random);
         voice.ridgeRate = centre / rateHz;
         voice.ridgeSweep = 0.35f * draw(voice.random);
@@ -122,7 +126,7 @@ public:
         {
             const float harmonic = static_cast<float>(partial + 1);
             const float maximumFrequency = harmonic * voice.ridgeRate
-                * (1.0f + std::abs(voice.ridgeSweep));
+                * (1.0f + protocodus::dsp::math::Abs(voice.ridgeSweep));
             const float available = std::clamp((0.45f - maximumFrequency) / 0.10f,
                                                0.0f, 1.0f);
             voice.ridgeWeights[partial] = available / (harmonic * harmonic);
@@ -164,7 +168,8 @@ public:
                 // Exclude harmonics above the available bandwidth, including
                 // the entire speed sweep, so fast movement cannot fold a
                 // sharp periodic edge into lower frequencies at low rates.
-                const float cosine = std::cos(6.283185307179586f * voice.phase);
+                const float cosine = static_cast<float>(
+                    protocodus::dsp::math::CosTurns(static_cast<double>(voice.phase)));
                 const float cosine2 = 2.0f * cosine * cosine - 1.0f;
                 const float cosine3 = (4.0f * cosine * cosine - 3.0f) * cosine;
                 const float ridge = 0.60792710185f * (voice.ridgeWeights[0] * cosine
@@ -225,7 +230,8 @@ private:
 
     static float pole(float frequency, double rate) noexcept
     {
-        return static_cast<float>(1.0 - std::exp(-6.283185307179586 * frequency / rate));
+        return static_cast<float>(1.0 - protocodus::dsp::math::Exp(
+            -protocodus::dsp::math::kTwoPi * frequency / rate));
     }
     static float pulse(int age, int samples) noexcept
     {

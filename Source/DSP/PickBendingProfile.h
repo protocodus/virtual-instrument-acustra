@@ -1,6 +1,7 @@
 #pragma once
 
-#include <cmath>
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 
 namespace acustra::pickBending
 {
@@ -24,15 +25,8 @@ public:
     {
         if (!(width_ > 0.0))
             return 0.0;
-        // Use the full-domain IEEE operations directly on the SDK,
-        // which compiles with -fno-builtin.
-#if defined(__clang__) || defined(__GNUC__)
-        const double wrapped = phase - __builtin_floor(phase + 0.5);
-        const double distance = __builtin_fabs(wrapped);
-#else
-        const double wrapped = phase - std::floor(phase + 0.5);
-        const double distance = std::abs(wrapped);
-#endif
+        const double wrapped = phase - protocodus::dsp::math::Floor(phase + 0.5);
+        const double distance = protocodus::dsp::math::Abs(wrapped);
         double sum = atDistance(distance);
         // Outside this range the normal-Laplace density is bounded by
         // (exp(-40) + P(|Z| > 12))/(2 width). Sum nearby periodic images
@@ -46,7 +40,7 @@ private:
     static double scaledErfc(double x) noexcept
     {
         if (x < 26.0)
-            return std::exp(x * x) * std::erfc(x);
+            return protocodus::dsp::math::Exp(x * x) * protocodus::dsp::math::Erfc(x);
         // The first omitted asymptotic term is below 1.7e-17 relative.
         constexpr double inverseSqrtPi = 0.56418958354775628695;
         const double inverse = 1.0 / x;
@@ -63,12 +57,12 @@ private:
         const double t = distance / sigma_;
         const double left = (ratio_ - t) * inverseSqrtTwo;
         const double right = (ratio_ + t) * inverseSqrtTwo;
-        const double gaussian = std::exp(-0.5 * t * t);
+        const double gaussian = protocodus::dsp::math::Exp(-0.5 * t * t);
         // Scale the positive erfc arguments before multiplication so the
         // normal-Laplace form stays finite even as bending tends to zero.
         const double lower = left >= 0.0 ? gaussian * scaledErfc(left)
-            : std::exp(ratio_ * (0.5 * ratio_ - t))
-                * (left < -6.0 ? 2.0 : std::erfc(left));
+            : protocodus::dsp::math::Exp(ratio_ * (0.5 * ratio_ - t))
+                * (left < -6.0 ? 2.0 : protocodus::dsp::math::Erfc(left));
         return 0.25 * width_ * (lower + gaussian * scaledErfc(right));
     }
 
