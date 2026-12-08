@@ -39,6 +39,16 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.74 — 2026-12-08 — 8-wide AVX2/FMA3 body radiation on x86-64
+
+- `BodyBank::render` now dispatches runtime-detected 8-wide AVX2 (no-FMA) and
+  AVX2+FMA3 paths on x86-64 (`HasAvx2` / `HasAvx2Fma` at bank construction,
+  zero audio-thread `cpuid`, zero load-time globals, `alignof <= 8`), falling
+  back to 4-wide for odd remaining groups, partial tails, and flush tails.
+- ARM64 and x86-64 SSE2 output is bit-identical to `1.9.73`; x86-64 AVX2+FMA3
+  matches SSE2 to `-139.7` to `-147.5 dBFS` RMS (`-120.4` to `-128.9 dBFS` peak,
+  at most `8` 24-bit LSBs) across all eight 48 kHz preset demos.
+
 ### 1.9.73 — 2026-12-07 — silent stage bypassing and portable erfc
 
 - Body and capture processing now bypass silent groups and flat sections

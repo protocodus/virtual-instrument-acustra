@@ -1816,6 +1816,9 @@ private:
         int soundingOrdered { 0 };
         int soundingCount { 0 };
         bool silent { true };
+        enum SimdIsa : std::uint8_t { baselineIsa, avx2Isa, avx2FmaIsa };
+        static SimdIsa detectSimdIsa() noexcept;
+        SimdIsa simdIsa { detectSimdIsa() };
         // Samples since the states' last flush (render).
         static constexpr int flushPeriod = 16;
         int flushPhase { 0 };
@@ -1864,6 +1867,14 @@ private:
         // states. The sums gather in four lanes, every fourth mode in each,
         // added across lanes once per sample.
         BodyOutput render(float force, float moment) noexcept;
+        ACUSTRA_ALWAYS_INLINE BodyOutput renderModes4(float force, float moment,
+                                                      bool flushing) noexcept;
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+        ACUSTRA_ALWAYS_INLINE BodyOutput renderModes8(float force, float moment,
+                                                      bool flushing) noexcept;
+        BodyOutput renderModesAvx2(float force, float moment, bool flushing) noexcept;
+        BodyOutput renderModesAvx2Fma(float force, float moment, bool flushing) noexcept;
+#endif
     };
 
     static EngineParameters sanitise(const EngineParameters&) noexcept;

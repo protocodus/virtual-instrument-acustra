@@ -1,4 +1,5 @@
 #include "DSP/AcustraEngine.h"
+#include "ProtocodusDSP/Math/CpuFeatures.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -108,6 +109,83 @@ struct AcustraEngineTestAccess
         else
             engine.bridgeLoad_.process(drive);
         return engine.bridgeLoad_.displacement;
+    }
+    static void setBodySimd(AcustraEngine& engine, int mode)
+    {
+        const auto isa = static_cast<AcustraEngine::BodyBank::SimdIsa>(mode);
+        engine.bodyBank_.simdIsa = isa;
+        engine.fadingBodyBank_.simdIsa = isa;
+    }
+    static int bodySimd(const AcustraEngine& engine)
+    {
+        return static_cast<int>(engine.bodyBank_.simdIsa);
+    }
+    static void setupEdgeBodyBank(AcustraEngine& engine, int mode, int modeCount, int orderedCount)
+    {
+        auto& bank = engine.bodyBank_;
+        bank.reset();
+        std::array<AcustraEngine::BodyMode, AcustraEngine::bodyModeCount> modes {};
+        for (int i = 0; i < modeCount; ++i)
+        {
+            const auto slot = static_cast<std::size_t>(i);
+            modes[slot].poleReal = 0.995f - 0.0005f * static_cast<float>(i % 13);
+            modes[slot].poleImaginary = 0.02f + 0.01f * static_cast<float>(i % 17);
+            const int g = i / 4;
+            if (g == 2 || g == 4 || g == 5)
+                continue;
+            modes[slot].leftReal = 0.001f * static_cast<float>((i % 7) - 3);
+            modes[slot].leftImaginary = 0.0007f * static_cast<float>((i % 5) - 2);
+            modes[slot].rightReal = -0.0009f * static_cast<float>((i % 6) - 2);
+            modes[slot].rightImaginary = 0.0006f * static_cast<float>((i % 9) - 4);
+            modes[slot].leftMomentReal = 0.0004f * static_cast<float>((i % 4) + 1);
+            modes[slot].leftMomentImaginary = -0.0003f * static_cast<float>((i % 3) + 1);
+            modes[slot].rightMomentReal = 0.0005f * static_cast<float>((i % 5) + 1);
+            modes[slot].rightMomentImaginary = 0.0002f * static_cast<float>((i % 7) + 1);
+        }
+        std::array<bool, AcustraEngine::BodyBank::groups> heardGroups {};
+        heardGroups.fill(true);
+        heardGroups[2] = false; // unheardGroup
+        heardGroups[4] = true;  // restingGroup (1 group)
+        heardGroups[5] = true;  // restingGroup (2 groups)
+        bank.load(modes, modeCount, orderedCount, heardGroups);
+        bank.captureFilter.enabled = false;
+        bank.simdIsa = static_cast<AcustraEngine::BodyBank::SimdIsa>(mode);
+        for (int i = 0; i < modeCount; ++i)
+        {
+            const auto slot = static_cast<std::size_t>(i);
+            if (bank.groupKind[slot / 4] != AcustraEngine::BodyBank::unheardGroup)
+            {
+                bank.real[slot] = (i % 2 == 0) ? 5.0e-31f : -2.0e-30f;
+                bank.imaginary[slot] = (i % 3 == 0) ? -5.0e-31f : 2.0e-30f;
+                bank.momentReal[slot] = 1.0e-30f;
+                bank.momentImaginary[slot] = -1.0e-31f;
+            }
+        }
+    }
+    static void renderBodySamples(AcustraEngine& engine, int samples,
+                                  std::vector<float>& outLeft,
+                                  std::vector<float>& outRight,
+                                  std::vector<float>& finalStates)
+    {
+        outLeft.resize(static_cast<std::size_t>(samples));
+        outRight.resize(static_cast<std::size_t>(samples));
+        for (int n = 0; n < samples; ++n)
+        {
+            const float force = (n < 8) ? (0.5f / static_cast<float>(n + 1)) : 0.0f;
+            const float moment = (n < 8) ? (-0.25f / static_cast<float>(n + 1)) : 0.0f;
+            const auto y = engine.bodyBank_.render(force, moment);
+            outLeft[static_cast<std::size_t>(n)] = y.left;
+            outRight[static_cast<std::size_t>(n)] = y.right;
+        }
+        finalStates.clear();
+        for (int i = 0; i < AcustraEngine::BodyBank::capacity; ++i)
+        {
+            const auto slot = static_cast<std::size_t>(i);
+            finalStates.push_back(engine.bodyBank_.real[slot]);
+            finalStates.push_back(engine.bodyBank_.imaginary[slot]);
+            finalStates.push_back(engine.bodyBank_.momentReal[slot]);
+            finalStates.push_back(engine.bodyBank_.momentImaginary[slot]);
+        }
     }
 };
 }
@@ -317,6 +395,125 @@ void testQueuedConstructionKeepsItsTuningObserver(double rate)
         check("after reset");
     }
 }
+void testBodyBankSimdDispatchAndTails()
+{
+    using Access = acustra::AcustraEngineTestAccess;
+    const auto measureRmsDb = [] (const std::vector<float>& ref,
+                                  const std::vector<float>& cand)
+    {
+        double sumRef2 = 0.0;
+        double sumDiff2 = 0.0;
+        for (std::size_t i = 0; i < ref.size(); ++i)
+        {
+            const double r = ref[i];
+            const double d = cand[i] - r;
+            sumRef2 += r * r;
+            sumDiff2 += d * d;
+        }
+        if (sumDiff2 == 0.0)
+            return -300.0;
+        return 10.0 * std::log10(sumDiff2 / std::max(sumRef2, 1.0e-30));
+    };
+    const auto runEdge = [] (int mode, int modeCount, int orderedCount,
+                             std::vector<float>& outStereo,
+                             std::vector<float>& outStates)
+    {
+        auto engine = std::make_unique<acustra::AcustraEngine>();
+        Access::setupEdgeBodyBank(*engine, mode, modeCount, orderedCount);
+        std::vector<float> left, right;
+        Access::renderBodySamples(*engine, 64, left, right, outStates);
+        outStereo = left;
+        outStereo.insert(outStereo.end(), right.begin(), right.end());
+    };
+    for (const auto& counts : std::array<std::pair<int, int>, 5> {
+             std::pair<int, int> { 37, 29 }, { 45, 45 }, { 159, 103 },
+             { 160, 120 }, { 7, 5 } })
+    {
+        std::vector<float> baseStereo, baseStates;
+        runEdge(0, counts.first, counts.second, baseStereo, baseStates);
+        for (float v : baseStereo)
+            expect(std::isfinite(v), "non-finite BodyBank baseline sample");
+        for (float s : baseStates)
+            expect(std::isfinite(s), "non-finite BodyBank baseline state");
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+        if (protocodus::dsp::math::HasAvx2())
+        {
+            std::vector<float> avxStereo, avxStates;
+            runEdge(1, counts.first, counts.second, avxStereo, avxStates);
+            expect(avxStates == baseStates,
+                   "AVX2 no-FMA BodyBank states must stay bit-identical to SSE2");
+            expect(measureRmsDb(baseStereo, avxStereo) <= -130.0,
+                   "AVX2 no-FMA BodyBank output parity exceeded -130 dB");
+        }
+        if (protocodus::dsp::math::HasAvx2Fma())
+        {
+            std::vector<float> fmaStereo, fmaStates;
+            runEdge(2, counts.first, counts.second, fmaStereo, fmaStates);
+            expect(measureRmsDb(baseStereo, fmaStereo) <= -130.0,
+                   "AVX2+FMA BodyBank output parity exceeded -130 dB");
+            expect(measureRmsDb(baseStates, fmaStates) <= -125.0,
+                   "AVX2+FMA BodyBank state parity exceeded -125 dB");
+        }
+#endif
+    }
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+    {
+        const int expectedIsa = protocodus::dsp::math::HasAvx2Fma() ? 2
+            : protocodus::dsp::math::HasAvx2() ? 1 : 0;
+        auto probe = std::make_unique<acustra::AcustraEngine>();
+        expect(Access::bodySimd(*probe) == expectedIsa,
+               "BodyBank::detectSimdIsa did not match HasAvx2/HasAvx2Fma");
+        const auto runEngine = [] (int mode, std::vector<float>& out)
+        {
+            auto engine = std::make_unique<acustra::AcustraEngine>();
+            acustra::EngineParameters p;
+            p.room = 0.15f;
+            engine->setParameters(p);
+            engine->prepare(48000.0, 64);
+            Access::setBodySimd(*engine, mode);
+            constexpr int blocks = 150;
+            out.resize(blocks * 64 * 2);
+            for (int b = 0; b < blocks; ++b)
+            {
+                if (b == 0)
+                {
+                    engine->noteOn(40, 0.9f, 1);
+                    engine->noteOn(52, 0.85f, 2);
+                    engine->noteOn(64, 0.95f, 3);
+                }
+                if (b == 30)
+                {
+                    p.shape = acustra::BodyShape::Jumbo;
+                    engine->setParameters(p);
+                }
+                std::array<float, 64> left {}, right {};
+                engine->process(left.data(), right.data(), 64);
+                for (int i = 0; i < 64; ++i)
+                {
+                    out[static_cast<std::size_t>((b * 64 + i) * 2 + 0)] = left[static_cast<std::size_t>(i)];
+                    out[static_cast<std::size_t>((b * 64 + i) * 2 + 1)] = right[static_cast<std::size_t>(i)];
+                }
+            }
+        };
+        std::vector<float> sseOut;
+        runEngine(0, sseOut);
+        if (protocodus::dsp::math::HasAvx2())
+        {
+            std::vector<float> avxOut;
+            runEngine(1, avxOut);
+            expect(measureRmsDb(sseOut, avxOut) <= -130.0,
+                   "Full-engine AVX2 no-FMA parity exceeded -130 dB");
+        }
+        if (protocodus::dsp::math::HasAvx2Fma())
+        {
+            std::vector<float> fmaOut;
+            runEngine(2, fmaOut);
+            expect(measureRmsDb(sseOut, fmaOut) <= -115.0,
+                   "Full-engine AVX2+FMA parity exceeded -115 dB");
+        }
+    }
+#endif
+}
 }
 int main()
 {
@@ -328,6 +525,7 @@ int main()
         testCancelledPendingConstructionLeavesNoLaterDip(rate);
         testQueuedConstructionKeepsItsTuningObserver(rate);
     }
+    testBodyBankSimdDispatchAndTails();
     if (failures == 0) std::cout << "Body realism continuity tests passed\n";
     return failures == 0 ? 0 : 1;
 }

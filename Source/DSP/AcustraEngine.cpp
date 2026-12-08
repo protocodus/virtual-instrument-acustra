@@ -24,6 +24,7 @@
 #include "ProtocodusDSP/Filters/Thiran.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Math/CpuFeatures.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Simd.h"
 
@@ -13804,6 +13805,16 @@ void AcustraEngine::BodyBank::load(const std::array<BodyMode, bodyModeCount>& mo
     }
 }
 
+AcustraEngine::BodyBank::SimdIsa AcustraEngine::BodyBank::detectSimdIsa() noexcept
+{
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+    return math::HasAvx2Fma() ? avx2FmaIsa
+        : math::HasAvx2() ? avx2Isa : baselineIsa;
+#else
+    return baselineIsa;
+#endif
+}
+
 // Each mode's two-pole step and the flush of tiny states, four modes at a time.
 // Each lane is the scalar expression's own sequence of IEEE operations (the
 // same products, sums and order), so each mode's states and contributions
@@ -13813,15 +13824,11 @@ void AcustraEngine::BodyBank::load(const std::array<BodyMode, bodyModeCount>& mo
 // That order differs from a single running sum by float rounding only, under
 // -119 dBFS on every preset demo; the scalar path below keeps the same lanes.
 // Only modes below soundingCount are summed; lanes past it are zero padding.
-AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float moment) noexcept
+ACUSTRA_FORCED_INLINE_BEGIN
+ACUSTRA_FORCED_INLINE inline AcustraEngine::BodyOutput
+AcustraEngine::BodyBank::renderModes4(float force, float moment, bool flushing) noexcept
 {
-    if (silent && force == 0.0f && moment == 0.0f)
-        return {};
-    silent = false;
     BodyOutput output;
-    const bool flushing = ++flushPhase >= flushPeriod;
-    if (flushing)
-        flushPhase = 0;
 #if defined(__clang__) || defined(__GNUC__)
     typedef float Vector __attribute__((vector_size(16), aligned(4), may_alias));
     typedef std::int32_t Mask __attribute__((vector_size(16), aligned(4), may_alias));
@@ -13997,6 +14004,269 @@ AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float mom
             momentImaginary[i] = flushed(momentImaginary[i]);
         }
     }
+#endif
+    return output;
+}
+ACUSTRA_FORCED_INLINE_END
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+// Eight-wide AVX2 step for pairs of 4-lane groups inside sounding and resting
+// runs, falling back to 4-wide for odd remaining groups and partial tails.
+// Without FMA, each mode's states stay bit-identical to SSE2 and only the
+// 8-wide residue reduction order differs. Under target("avx2,fma"), compilers
+// with FP contraction enabled (Clang default, GCC with -ffp-contract=fast;
+// -ffp-contract=off matches AVX2) fuse multiply-adds in the single-precision
+// recursive states and residues, differing from SSE2 by -139.7 to -147.5 dBFS
+// RMS (-120.4 to -128.9 dBFS peak, <= 8 LSB at 24-bit) across all 8 preset
+// demos (01-08).
+ACUSTRA_FORCED_INLINE_BEGIN
+ACUSTRA_FORCED_INLINE inline AcustraEngine::BodyOutput
+AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) noexcept
+{
+    typedef float Vector8 __attribute__((vector_size(32), aligned(4), may_alias));
+    typedef std::int32_t Mask8 __attribute__((vector_size(32), aligned(4), may_alias));
+    typedef float Vector4 __attribute__((vector_size(16), aligned(4), may_alias));
+    typedef std::int32_t Mask4 __attribute__((vector_size(16), aligned(4), may_alias));
+    const auto load8 = [] (const Lanes& values, int index)
+    {
+        Vector8 value;
+        __builtin_memcpy(&value, values.data() + index, sizeof(value));
+        return value;
+    };
+    const auto store8 = [] (Lanes& values, int index, Vector8 value)
+    {
+        __builtin_memcpy(values.data() + index, &value, sizeof(value));
+    };
+    const auto load4 = [] (const Lanes& values, int index)
+    {
+        Vector4 value;
+        __builtin_memcpy(&value, values.data() + index, sizeof(value));
+        return value;
+    };
+    const auto store4 = [] (Lanes& values, int index, Vector4 value)
+    {
+        __builtin_memcpy(values.data() + index, &value, sizeof(value));
+    };
+    const Vector8 forceLanes8 = { force, force, force, force, force, force, force, force };
+    const Vector8 momentLanes8 = { moment, moment, moment, moment, moment, moment, moment, moment };
+    const Vector4 forceLanes4 = { force, force, force, force };
+    const Vector4 momentLanes4 = { moment, moment, moment, moment };
+    const auto rest8 = [&] (int index)
+    {
+        const Vector8 pr = load8(poleReal, index);
+        const Vector8 pim = load8(poleImaginary, index);
+        const Vector8 re = load8(real, index);
+        const Vector8 im = load8(imaginary, index);
+        const Vector8 mr = load8(momentReal, index);
+        const Vector8 mi = load8(momentImaginary, index);
+        store8(real, index, forceLanes8 + pr * re - pim * im);
+        store8(imaginary, index, pim * re + pr * im);
+        store8(momentReal, index, momentLanes8 + pr * mr - pim * mi);
+        store8(momentImaginary, index, pim * mr + pr * mi);
+    };
+    const auto rest4 = [&] (int index)
+    {
+        const Vector4 pr = load4(poleReal, index);
+        const Vector4 pim = load4(poleImaginary, index);
+        const Vector4 re = load4(real, index);
+        const Vector4 im = load4(imaginary, index);
+        const Vector4 mr = load4(momentReal, index);
+        const Vector4 mi = load4(momentImaginary, index);
+        store4(real, index, forceLanes4 + pr * re - pim * im);
+        store4(imaginary, index, pim * re + pr * im);
+        store4(momentReal, index, momentLanes4 + pr * mr - pim * mi);
+        store4(momentImaginary, index, pim * mr + pr * mi);
+    };
+    Vector8 leftSum8 = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    Vector8 rightSum8 = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    Vector4 leftSum4 = { 0.0f, 0.0f, 0.0f, 0.0f };
+    Vector4 rightSum4 = { 0.0f, 0.0f, 0.0f, 0.0f };
+    const auto add8 = [&] (int index)
+    {
+        const Vector8 pr = load8(poleReal, index);
+        const Vector8 pim = load8(poleImaginary, index);
+        const Vector8 re = load8(real, index);
+        const Vector8 im = load8(imaginary, index);
+        const Vector8 mr = load8(momentReal, index);
+        const Vector8 mi = load8(momentImaginary, index);
+        const Vector8 nextReal = forceLanes8 + pr * re - pim * im;
+        const Vector8 nextImaginary = pim * re + pr * im;
+        const Vector8 nextMomentReal = momentLanes8 + pr * mr - pim * mi;
+        const Vector8 nextMomentImaginary = pim * mr + pr * mi;
+        const Vector8 leftPart = load8(leftReal, index) * nextReal
+            - load8(leftImaginary, index) * nextImaginary
+            + load8(leftMomentReal, index) * nextMomentReal
+            - load8(leftMomentImaginary, index) * nextMomentImaginary;
+        const Vector8 rightPart = load8(rightReal, index) * nextReal
+            - load8(rightImaginary, index) * nextImaginary
+            + load8(rightMomentReal, index) * nextMomentReal
+            - load8(rightMomentImaginary, index) * nextMomentImaginary;
+        store8(real, index, nextReal);
+        store8(imaginary, index, nextImaginary);
+        store8(momentReal, index, nextMomentReal);
+        store8(momentImaginary, index, nextMomentImaginary);
+        leftSum8 += leftPart;
+        rightSum8 += rightPart;
+    };
+    const auto add4 = [&] (int index, int valid)
+    {
+        const Vector4 pr = load4(poleReal, index);
+        const Vector4 pim = load4(poleImaginary, index);
+        const Vector4 re = load4(real, index);
+        const Vector4 im = load4(imaginary, index);
+        const Vector4 mr = load4(momentReal, index);
+        const Vector4 mi = load4(momentImaginary, index);
+        const Vector4 nextReal = forceLanes4 + pr * re - pim * im;
+        const Vector4 nextImaginary = pim * re + pr * im;
+        const Vector4 nextMomentReal = momentLanes4 + pr * mr - pim * mi;
+        const Vector4 nextMomentImaginary = pim * mr + pr * mi;
+        Vector4 leftPart = load4(leftReal, index) * nextReal
+            - load4(leftImaginary, index) * nextImaginary
+            + load4(leftMomentReal, index) * nextMomentReal
+            - load4(leftMomentImaginary, index) * nextMomentImaginary;
+        Vector4 rightPart = load4(rightReal, index) * nextReal
+            - load4(rightImaginary, index) * nextImaginary
+            + load4(rightMomentReal, index) * nextMomentReal
+            - load4(rightMomentImaginary, index) * nextMomentImaginary;
+        store4(real, index, nextReal);
+        store4(imaginary, index, nextImaginary);
+        store4(momentReal, index, nextMomentReal);
+        store4(momentImaginary, index, nextMomentImaginary);
+        if (valid < lanes)
+        {
+            const Mask4 lane = { 0, 1, 2, 3 };
+            const Mask4 summed = lane < valid;
+            leftPart = reinterpret_cast<Vector4>(reinterpret_cast<Mask4>(leftPart) & summed);
+            rightPart = reinterpret_cast<Vector4>(reinterpret_cast<Mask4>(rightPart) & summed);
+        }
+        leftSum4 += leftPart;
+        rightSum4 += rightPart;
+    };
+    const int fullOrdered = soundingOrdered / lanes * lanes;
+    const int parallel = (ordered + lanes - 1) / lanes * lanes;
+    const int fullCount = std::max(parallel, soundingCount / lanes * lanes);
+    const std::array<int, 2> passStart { 0, parallel };
+    const std::array<int, 2> passLimit { fullOrdered, fullCount };
+    const std::array<int, 2> passTail { soundingOrdered, soundingCount };
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        int index = passStart[static_cast<std::size_t>(pass)];
+        const int limit = passLimit[static_cast<std::size_t>(pass)];
+        while (index < limit)
+        {
+            const auto slot = static_cast<std::size_t>(index) / lanes;
+            const GroupKind kind = groupKind[slot];
+            const int end = std::min(static_cast<int>(runEnd[slot]) * lanes, limit);
+            if (kind == unheardGroup)
+                index = end;
+            else if (kind == restingGroup)
+            {
+                for (; index + 8 <= end; index += 8)
+                    rest8(index);
+                for (; index < end; index += lanes)
+                    rest4(index);
+            }
+            else
+            {
+                for (; index + 8 <= end; index += 8)
+                    add8(index);
+                for (; index < end; index += lanes)
+                    add4(index, lanes);
+            }
+        }
+        const int tail = passTail[static_cast<std::size_t>(pass)];
+        if (limit < tail)
+        {
+            const auto tailKind = groupKind[static_cast<std::size_t>(limit / lanes)];
+            if (tailKind == restingGroup)
+                rest4(limit);
+            else if (tailKind == soundingGroup)
+                add4(limit, tail - limit);
+        }
+    }
+    const Vector4 leftFold = {
+        (leftSum8[0] + leftSum8[4]) + leftSum4[0],
+        (leftSum8[1] + leftSum8[5]) + leftSum4[1],
+        (leftSum8[2] + leftSum8[6]) + leftSum4[2],
+        (leftSum8[3] + leftSum8[7]) + leftSum4[3]
+    };
+    const Vector4 rightFold = {
+        (rightSum8[0] + rightSum8[4]) + rightSum4[0],
+        (rightSum8[1] + rightSum8[5]) + rightSum4[1],
+        (rightSum8[2] + rightSum8[6]) + rightSum4[2],
+        (rightSum8[3] + rightSum8[7]) + rightSum4[3]
+    };
+    BodyOutput output;
+    output.left = 2.0f * ((leftFold[0] + leftFold[1]) + (leftFold[2] + leftFold[3]));
+    output.right = 2.0f * ((rightFold[0] + rightFold[1]) + (rightFold[2] + rightFold[3]));
+    if (flushing)
+    {
+        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
+                      "body state flush requires IEEE binary32");
+        const auto flush8 = [&] (Lanes& values, int index)
+        {
+            const Mask8 bits = reinterpret_cast<Mask8>(load8(values, index));
+            const Mask8 magnitude = bits & 0x7fffffff;
+            const Mask8 tiny = magnitude < 0x0da24260;
+            store8(values, index, reinterpret_cast<Vector8>(bits & ~tiny));
+        };
+        const auto flush4 = [&] (Lanes& values, int index)
+        {
+            const Mask4 bits = reinterpret_cast<Mask4>(load4(values, index));
+            const Mask4 magnitude = bits & 0x7fffffff;
+            const Mask4 tiny = magnitude < 0x0da24260;
+            store4(values, index, reinterpret_cast<Vector4>(bits & ~tiny));
+        };
+        int index = 0;
+        for (; index + 8 <= soundingCount; index += 8)
+        {
+            flush8(real, index);
+            flush8(imaginary, index);
+            flush8(momentReal, index);
+            flush8(momentImaginary, index);
+        }
+        for (; index < soundingCount; index += lanes)
+        {
+            flush4(real, index);
+            flush4(imaginary, index);
+            flush4(momentReal, index);
+            flush4(momentImaginary, index);
+        }
+    }
+    return output;
+}
+ACUSTRA_FORCED_INLINE_END
+
+__attribute__((target("avx2")))
+AcustraEngine::BodyOutput AcustraEngine::BodyBank::renderModesAvx2(
+    float force, float moment, bool flushing) noexcept
+{
+    return renderModes8(force, moment, flushing);
+}
+
+__attribute__((target("avx2,fma")))
+AcustraEngine::BodyOutput AcustraEngine::BodyBank::renderModesAvx2Fma(
+    float force, float moment, bool flushing) noexcept
+{
+    return renderModes8(force, moment, flushing);
+}
+#endif
+
+AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float moment) noexcept
+{
+    static_assert(alignof(BodyBank) <= 8, "BodyBank alignment must stay <= 8 for Rack");
+    if (silent && force == 0.0f && moment == 0.0f)
+        return {};
+    silent = false;
+    const bool flushing = ++flushPhase >= flushPeriod;
+    if (flushing)
+        flushPhase = 0;
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+    BodyOutput output = simdIsa == avx2FmaIsa ? renderModesAvx2Fma(force, moment, flushing)
+        : simdIsa == avx2Isa ? renderModesAvx2(force, moment, flushing)
+        : renderModes4(force, moment, flushing);
+#else
+    BodyOutput output = renderModes4(force, moment, flushing);
 #endif
     captureFilter.render(output);
     if (force == 0.0f && moment == 0.0f && output.left == 0.0f && output.right == 0.0f)
