@@ -2952,8 +2952,8 @@ void AcustraEngine::OnePoleCoefficients::configureRate(float referencePole,
     // The numerator is essential: discarding its delayed-input term creates
     // a different loss curve. The recurrence uses b0=1-p-b1 implicitly,
     // keeping DC gain exactly one instead of rounding three coefficients
-    // independently. 1-c*w stays positive at every supported rate;
-    // unlike solving for a new mix, this never divides by a vanishing pole.
+    // independently. `filters::BilinearPoleRemap` divides by `1 + p` and
+    // returns `-1` when `1 + p <= 1e-15`.
     const double remappedPole = filters::BilinearPoleRemap(
         static_cast<double>(referencePole), sampleRate, 48000.0);
     ratePole = static_cast<float>(remappedPole);
@@ -14126,9 +14126,9 @@ ACUSTRA_FORCED_INLINE_END
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
 // Eight-wide AVX2 step for pairs of 4-lane groups inside sounding and resting
 // runs, falling back to 4-wide for odd remaining groups and partial tails.
-// Mode states keep FP contraction off so every path's state recurrence stays
-// bit-identical to SSE2/ARM64; under target("avx2,fma"), only the 8-wide
-// residue sums contract to FMA.
+// Mode states keep FP contraction off under Clang so AVX2+FMA3 state
+// recurrences match SSE2/ARM64 builds with FP contraction off; under
+// target("avx2,fma"), only the 8-wide residue sums contract to FMA.
 ACUSTRA_FORCED_INLINE_BEGIN
 ACUSTRA_FORCED_INLINE inline AcustraEngine::BodyOutput
 AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) noexcept

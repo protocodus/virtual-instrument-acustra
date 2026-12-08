@@ -45,9 +45,11 @@ long per-version notes are in the
   second-order Thiran allpass in `H(1) = 1` difference form via
   `ProtocodusDSP`'s `Thiran2<double>::ProcessTap`, eliminating cancelling-term
   rounding impulses during quiet retunes while flushing sub-`1e-100` history.
-- On x86-64 AVX2+FMA3, `BodyBank::renderModes8` now disables FP contraction on
-  mode state updates and final reductions so recursive mode states stay
-  bit-identical to ARM64 and x86-64 SSE2.
+- On x86-64 AVX2+FMA3 under Clang, `BodyBank::renderModes8` disables FP
+  contraction on mode state updates and final reductions (`#pragma clang fp
+  contract(off)`), keeping AVX2+FMA3 recursive mode states bit-identical to
+  SSE2/ARM64 builds with FP contraction off (such as the Rack toolchain),
+  while general builds keep states within `-125 dB` (`<= -130 dB` audio).
 - Across the eight 48 kHz preset demos on ARM64, renders match `1.9.76` to
   `-112.74` to `-126.83 dBFS` RMS (`-76.14` to `-101.45 dBFS` peak), with
   all `36/36` construction loudness cells unchanged within `±1.0 LU`.
