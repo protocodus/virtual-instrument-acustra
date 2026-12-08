@@ -5,6 +5,39 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-08 — Pick construction loudness recalibration after PluckRelease, 1.9.76
+
+**What was measured.** Auditing `1.9.75` (`5ca23a8`) with
+`Tools/CalibrateConstructionLoudness.py --check` showed that `1.9.75`'s
+continuous analytical Pick slip release (`PluckRelease`) shifted all twelve
+`Pick` cells out of the `±1.0 LU` tolerance while leaving `Finger` (`-0.08 ..
++0.55 LU`, median `+0.01 LU`) and `Thumb` (`-0.09 .. +0.55 LU`, median
+`-0.02 LU`) unchanged:
+- Before recalibration (`1.9.75`): `24/36` within `±1 LU` (`stereo_mic`
+  `-1.17 .. +0.55 LU`, Pick `-1.17 .. -1.11 LU`, median `-1.15 LU`; `mono_mic`
+  `-1.25 .. +0.57 LU`; `piezo` `-1.32 .. +0.58 LU`).
+- After rewriting only the `Pick` cells via
+  `Tools/CalibrateConstructionLoudness.py --write-header --pickings pick`
+  with native `AcustraConstructionStrumLevels` constraints
+  (`--strum-measurements`): `36/36` within `±1 LU` across all captures
+  (`stereo_mic` `-0.92 .. +0.55 LU`, median `-0.04 LU`, Pick `-0.92 ..
+  -0.90 LU`; `mono_mic` `-0.90 .. +0.57 LU`, median `-0.02 LU`; `piezo`
+  `-0.92 .. +0.58 LU`, median `+0.08 LU`). Every Pick cell short of the
+  `1 dB` pre-protection headroom target gives up the `0.9 LU` tolerance
+  allows (`--check --strum-measurements` passed).
+- Cross-checks on the updated table: `Tools/CalibratePiezo.py` reports hottest
+  Pick strum `1.878 V` open-circuit (`Auditorium`, `Touch 1.0`, within
+  `0.7–2.5 V`; `1.488 V` at jack; U1A `+4.49 dB`, U1B `+4.27 dB`), Finger
+  strum `0.671 V` (`Dreadnought`), and `microphones - piezo` median `-0.07 LU`
+  (`-0.84` to `+1.05 LU`, `100%` within `2 LU`, loudest piezo peak
+  `-6.63 dBFS`). `Tools/MeasureNoteEvenness.py` (`stereo_mic`) measures
+  `2.87 dB` RMS deviation for `Finger` and `2.24 dB` for `Pick`.
+
+**What was decided.** Decided by measurement (`Tools/CalibrateConstructionLoudness.py`).
+Only the twelve `Pick` cells in `Source/DSP/ConstructionLoudnessData.h` were
+updated; `Finger` and `Thumb` entries and `PiezoDesign::trim` stay unchanged,
+bumped as `1.9.76`.
+
 ## 2026-12-08 — Continuous analytical slip release and release-join continuing-voice parity, 1.9.75 (re-scoped from the 2026-12-08 A–B–C bundle; isolated A–B set rendered, not yet chosen by ear)
 
 **What was being decided.** First, whether to ship three physical-modeling realism

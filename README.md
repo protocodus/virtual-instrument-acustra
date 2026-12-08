@@ -39,6 +39,22 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.76 — 2026-12-08 — Pick construction loudness recalibration after PluckRelease
+
+- Re-leveled the twelve `Pick` cells in
+  [`Source/DSP/ConstructionLoudnessData.h`](Source/DSP/ConstructionLoudnessData.h)
+  via `Tools/CalibrateConstructionLoudness.py --write-header --pickings pick`
+  after `1.9.75`'s continuous analytical Pick slip release (`PluckRelease`)
+  shifted Pick constructions to `-1.17 .. -1.11 LU` on `stereo_mic`
+  (`-1.25 LU` on `mono_mic`, `-1.32 LU` on `piezo`). `Finger` and `Thumb`
+  cells remain unchanged.
+- All `36/36` `Shape × Wood × Picking` cells now sit within `±1.0 LU` across
+  all three captures (`-0.92 .. +0.55 LU` `stereo_mic`, `-0.90 .. +0.57 LU`
+  `mono_mic`, `-0.92 .. +0.58 LU` `piezo`; Pick `stereo_mic` `-0.92` to
+  `-0.90 LU` under the headroom cap; `CalibratePiezo.py` hottest Pick strum
+  `1.878 V` open-circuit, `microphones - piezo` median `-0.07 LU`)
+  ([Decision log](Docs/decisions.md)).
+
 ### 1.9.75 — 2026-12-08 — Continuous analytical Pick slip release and release-join parity
 
 - Pick release slip now integrates the continuous one-pole slip equation

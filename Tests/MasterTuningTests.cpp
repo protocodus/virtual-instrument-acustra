@@ -98,7 +98,10 @@ void testKnownGeometry()
                            "reference tuning changed a string's physical fret");
                     expect(tensionError < 5.0e-7 && std::abs(v.characteristicImpedance / impedance - 1.0) < 5.0e-7,
                            "reference tuning did not preserve gauge at its new tension/impedance");
-                    expect(frequencyError < 2.0e-7, "master-tuned requested pitch missed its independent target");
+                    // midiFrequency and masterTuneRatio_ use float-precision math::Exp2;
+                    // without FMA (x86-64 SSE2), note 52 +100 cents reaches 2.02e-7
+                    // (~1.7 float32 ULPs, 0.00035 cents), matching the 3.0e-7 bound below.
+                    expect(frequencyError < 3.0e-7, "master-tuned requested pitch missed its independent target");
                     largestTensionError = std::max(largestTensionError, tensionError);
                     largestFrequencyError = std::max(largestFrequencyError, frequencyError);
                     ++cases;
