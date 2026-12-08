@@ -21,6 +21,8 @@
 #endif
 
 #include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Filters/Biquad.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Filters/StringLoss.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
 #include "ProtocodusDSP/Math/Builtins.h"
@@ -2952,10 +2954,11 @@ void AcustraEngine::OnePoleCoefficients::configureRate(float referencePole,
     // keeping DC gain exactly one instead of rounding three coefficients
     // independently. 1-c*w stays positive at every supported rate;
     // unlike solving for a new mix, this never divides by a vanishing pole.
-    const double warp = (48000.0 - sampleRate) / (48000.0 + sampleRate);
-    const double denominator = 1.0 - referencePole * warp;
-    delayedInputGain = static_cast<float>(warp * (1.0 - referencePole) / denominator);
-    ratePole = static_cast<float>((referencePole - warp) / denominator);
+    const double remappedPole = filters::BilinearPoleRemap(
+        static_cast<double>(referencePole), sampleRate, 48000.0);
+    ratePole = static_cast<float>(remappedPole);
+    delayedInputGain = static_cast<float>(
+        (1.0 - remappedPole) * (48000.0 - sampleRate) / (2.0 * 48000.0));
 }
 
 void AcustraEngine::StringLoop::setCurrentDelay(float samples) noexcept
@@ -3239,18 +3242,21 @@ ACUSTRA_FORCED_INLINE double AcustraEngine::StringLoop::readDelay(float samples)
             wrapDelayIndex(writeIndex - samplesAgo))];
     };
 
-    // The second-order Thiran read has unit magnitude at a fixed tap and
-    // coefficients. All three inputs come from the current tap, so the input
+    // Second-order Thiran read in difference form (H(1) = 1, flushing
+    // sub-1e-100 output history) to avoid cancelling terms during quiet
+    // retunes. All three inputs come from the current tap, so the input
     // history follows a reanchor. The two recursive output histories carry
     // across reads. For state reconstruction during coefficient changes,
     // see Valimaki, Laakso and Mackenzie, ICMC 1995, Sections 3.1-3.4.
-    const double first = thiranFirst;
-    const double second = thiranSecond;
-    const double output = second * at(whole) + first * at(whole + 1)
-                       + at(whole + 2)
-                       - first * allpassY1 - second * allpassY2;
-    allpassY2 = allpassY1;
-    allpassY1 = output;
+    filters::Thiran2<double> thiran { 0.0, 0.0, allpassY1, allpassY2 };
+    const double output = thiran.ProcessTap(
+        static_cast<double>(at(whole)),
+        static_cast<double>(at(whole + 1)),
+        static_cast<double>(at(whole + 2)),
+        static_cast<double>(thiranFirst),
+        static_cast<double>(thiranSecond));
+    allpassY2 = thiran.y2;
+    allpassY1 = thiran.y1;
     return output;
 }
 ACUSTRA_FORCED_INLINE_END
@@ -3313,17 +3319,31 @@ void AcustraEngine::StringLoop::handoffDispersion(SecondOrderAllpass& section,
         double following = allpassY2;
         if (whole >= 2)
         {
-            next = second * at(whole) + first * at(whole + 1) + at(whole + 2)
-                 - first * allpassY1 - second * allpassY2;
-            following = second * at(whole - 1) + first * at(whole)
-                      + at(whole + 1) - first * next - second * allpassY1;
+            filters::Thiran2<double> thiran { 0.0, 0.0, allpassY1, allpassY2 };
+            next = thiran.ProcessTap(static_cast<double>(at(whole)),
+                                     static_cast<double>(at(whole + 1)),
+                                     static_cast<double>(at(whole + 2)),
+                                     first, second);
+            following = thiran.ProcessTap(static_cast<double>(at(whole - 1)),
+                                          static_cast<double>(at(whole)),
+                                          static_cast<double>(at(whole + 1)),
+                                          first, second);
+            section.x1 = following;
+            section.x2 = next;
+            section.y1 = allpassY1;
+            section.y2 = allpassY2;
+            allpassY1 = thiran.y1;
+            allpassY2 = thiran.y2;
         }
-        section.x1 = following;
-        section.x2 = next;
-        section.y1 = allpassY1;
-        section.y2 = allpassY2;
-        allpassY1 = following;
-        allpassY2 = next;
+        else
+        {
+            section.x1 = following;
+            section.x2 = next;
+            section.y1 = allpassY1;
+            section.y2 = allpassY2;
+            allpassY1 = following;
+            allpassY2 = next;
+        }
         setCurrentDelay(currentDelay - 2.0f);
     }
     else
@@ -9722,7 +9742,7 @@ float AcustraEngine::pickCrossingCost(int string) const noexcept
     const double age = static_cast<double>(sampleClock_ - std::min(at, sampleClock_));
     if (age > static_cast<double>(handMemorySeconds) * sampleRate_)
         return 0.0f;
-    return pickCrossingPerString * static_cast<float>(std::max(0, std::abs(string - last) - 1))
+    return pickCrossingPerString * static_cast<float>(std::max(0, math::Abs(string - last) - 1))
         * static_cast<float>(math::Exp(-age
             / (static_cast<double>(handMemoryTimeConstantSeconds) * sampleRate_)));
 }
@@ -9834,7 +9854,7 @@ int AcustraEngine::chooseString(int midiNote, int midiChannel) const noexcept
         {
             const auto& voice = voices_[static_cast<std::size_t>(last)];
             const int fret = midiNote - voice.openMidi;
-            const int interval = std::abs(midiNote - voice.midiNote);
+            const int interval = math::Abs(midiNote - voice.midiNote);
             const auto chordWindow = static_cast<std::uint64_t>(
                 static_cast<double>(chordWindowSeconds) * sampleRate_);
             if (fret >= 0 && fret <= fretCount && interval >= 1
@@ -10127,7 +10147,7 @@ bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
     if (voice.ownerCount != 1 || voice.harmonic != 1 || !voice.attackFired
         || voice.pluckDelay != 0 || voice.repluckPending
         || targetFret < 0 || targetFret > fretCount
-        || std::abs(targetMidiNote - sourceMidiNote) > 12
+        || math::Abs(targetMidiNote - sourceMidiNote) > 12
         || voice.legatoContactTravel.active || voice.legatoContactSamples > 0)
         return false;
 
@@ -10141,7 +10161,7 @@ bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
                                       : performanceRealism_.pullOffPluck;
     const bool pullRelease = !hammer && performanceRealism_.pullOffPluck;
     const float contactPosition = clamp(math::Exp2(-static_cast<float>(
-        std::abs(targetMidiNote - sourceMidiNote)) / 12.0f), 0.5f, 0.97f);
+        math::Abs(targetMidiNote - sourceMidiNote)) / 12.0f), 0.5f, 0.97f);
     const float displacement = voice.loops[0].displacementAt(contactPosition);
     double slopeEnergy = 0.0;
     for (const auto& loop : voice.loops)
@@ -10215,7 +10235,7 @@ bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
         noiseNorm += difference * difference;
         previousNoise = noise;
     }
-    const double distance = math::Sqrt(std::abs(targetMidiNote - sourceMidiNote) / 12.0);
+    const double distance = math::Sqrt(math::Abs(targetMidiNote - sourceMidiNote) / 12.0);
     const double frictionShare = (string < 4 ? 0.12 : 0.05) * (0.5 + 0.5 * distance);
     const double frictionGain = noiseNorm > 0.0 ? math::Sqrt(
         frictionShare * smoothNorm / ((1.0 - frictionShare) * noiseNorm)) : 0.0;
@@ -10466,7 +10486,7 @@ void AcustraEngine::rememberFinger(int stringIndex, bool fingerWasDown) noexcept
             const bool up = reachLow > handPosition_.high;
             const int from = up ? handPosition_.high : handPosition_.low;
             const int to = up ? reachLow : reachHigh;
-            shift = std::abs(to - from) == 1 ? 0 : to - from;
+            shift = math::Abs(to - from) == 1 ? 0 : to - from;
             next.low = next.high = shift == 0 ? from : to;
         }
     }
@@ -13814,16 +13834,17 @@ void AcustraEngine::BodyBank::CaptureFilter::render(BodyOutput& output) noexcept
         const auto& c = coefficients[slot];
         const Double2 input = Double2::Of(static_cast<double>(output.left),
                                           static_cast<double>(output.right));
-        const Double2 s0 = Double2::Of(stateLeft[slot][0], stateRight[slot][0]);
-        const Double2 s1 = Double2::Of(stateLeft[slot][1], stateRight[slot][1]);
-        const Double2 result = math::MulAdd(s0, input, Double2::Splat(c[0]));
-        const Double2 first = math::FlushTiny(
-            math::MulSub(math::MulAdd(s1, input, Double2::Splat(c[1])),
-                         result, Double2::Splat(c[3])),
-            1.0e-30);
-        const Double2 second = math::FlushTiny(
-            math::MulSub(input * Double2::Splat(c[2]), result, Double2::Splat(c[4])),
-            1.0e-30);
+        filters::BiquadPair section;
+        section.b0 = Double2::Splat(c[0]);
+        section.b1 = Double2::Splat(c[1]);
+        section.b2 = Double2::Splat(c[2]);
+        section.a1 = Double2::Splat(c[3]);
+        section.a2 = Double2::Splat(c[4]);
+        section.z1 = Double2::Of(stateLeft[slot][0], stateRight[slot][0]);
+        section.z2 = Double2::Of(stateLeft[slot][1], stateRight[slot][1]);
+        const Double2 result = section.Process(input);
+        const Double2 first = math::FlushTiny(section.z1, 1.0e-30);
+        const Double2 second = math::FlushTiny(section.z2, 1.0e-30);
         stateLeft[slot][0] = first[0];
         stateRight[slot][0] = first[1];
         stateLeft[slot][1] = second[0];
@@ -14105,13 +14126,9 @@ ACUSTRA_FORCED_INLINE_END
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
 // Eight-wide AVX2 step for pairs of 4-lane groups inside sounding and resting
 // runs, falling back to 4-wide for odd remaining groups and partial tails.
-// Without FMA, each mode's states stay bit-identical to SSE2 and only the
-// 8-wide residue reduction order differs. Under target("avx2,fma"), compilers
-// with FP contraction enabled (Clang default, GCC with -ffp-contract=fast;
-// -ffp-contract=off matches AVX2) fuse multiply-adds in the single-precision
-// recursive states and residues, differing from SSE2 by -139.7 to -147.5 dBFS
-// RMS (-120.4 to -128.9 dBFS peak, <= 8 LSB at 24-bit) across all 8 preset
-// demos (01-08).
+// Mode states keep FP contraction off so every path's state recurrence stays
+// bit-identical to SSE2/ARM64; under target("avx2,fma"), only the 8-wide
+// residue sums contract to FMA.
 ACUSTRA_FORCED_INLINE_BEGIN
 ACUSTRA_FORCED_INLINE inline AcustraEngine::BodyOutput
 AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) noexcept
@@ -14146,6 +14163,9 @@ AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) 
     const Vector4 momentLanes4 = { moment, moment, moment, moment };
     const auto rest8 = [&] (int index)
     {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
         const Vector8 pr = load8(poleReal, index);
         const Vector8 pim = load8(poleImaginary, index);
         const Vector8 re = load8(real, index);
@@ -14159,6 +14179,9 @@ AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) 
     };
     const auto rest4 = [&] (int index)
     {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
         const Vector4 pr = load4(poleReal, index);
         const Vector4 pim = load4(poleImaginary, index);
         const Vector4 re = load4(real, index);
@@ -14174,18 +14197,31 @@ AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) 
     Vector8 rightSum8 = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     Vector4 leftSum4 = { 0.0f, 0.0f, 0.0f, 0.0f };
     Vector4 rightSum4 = { 0.0f, 0.0f, 0.0f, 0.0f };
-    const auto add8 = [&] (int index)
+    const auto stepState8 = [&] (int index, Vector8& nextReal, Vector8& nextImaginary,
+                                 Vector8& nextMomentReal, Vector8& nextMomentImaginary)
     {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
         const Vector8 pr = load8(poleReal, index);
         const Vector8 pim = load8(poleImaginary, index);
         const Vector8 re = load8(real, index);
         const Vector8 im = load8(imaginary, index);
         const Vector8 mr = load8(momentReal, index);
         const Vector8 mi = load8(momentImaginary, index);
-        const Vector8 nextReal = forceLanes8 + pr * re - pim * im;
-        const Vector8 nextImaginary = pim * re + pr * im;
-        const Vector8 nextMomentReal = momentLanes8 + pr * mr - pim * mi;
-        const Vector8 nextMomentImaginary = pim * mr + pr * mi;
+        nextReal = forceLanes8 + pr * re - pim * im;
+        nextImaginary = pim * re + pr * im;
+        nextMomentReal = momentLanes8 + pr * mr - pim * mi;
+        nextMomentImaginary = pim * mr + pr * mi;
+        store8(real, index, nextReal);
+        store8(imaginary, index, nextImaginary);
+        store8(momentReal, index, nextMomentReal);
+        store8(momentImaginary, index, nextMomentImaginary);
+    };
+    const auto add8 = [&] (int index)
+    {
+        Vector8 nextReal, nextImaginary, nextMomentReal, nextMomentImaginary;
+        stepState8(index, nextReal, nextImaginary, nextMomentReal, nextMomentImaginary);
         const Vector8 leftPart = load8(leftReal, index) * nextReal
             - load8(leftImaginary, index) * nextImaginary
             + load8(leftMomentReal, index) * nextMomentReal
@@ -14194,15 +14230,14 @@ AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) 
             - load8(rightImaginary, index) * nextImaginary
             + load8(rightMomentReal, index) * nextMomentReal
             - load8(rightMomentImaginary, index) * nextMomentImaginary;
-        store8(real, index, nextReal);
-        store8(imaginary, index, nextImaginary);
-        store8(momentReal, index, nextMomentReal);
-        store8(momentImaginary, index, nextMomentImaginary);
         leftSum8 += leftPart;
         rightSum8 += rightPart;
     };
     const auto add4 = [&] (int index, int valid)
     {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
         const Vector4 pr = load4(poleReal, index);
         const Vector4 pim = load4(poleImaginary, index);
         const Vector4 re = load4(real, index);
@@ -14277,21 +14312,22 @@ AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) 
                 add4(limit, tail - limit);
         }
     }
-    const Vector4 leftFold = {
-        (leftSum8[0] + leftSum8[4]) + leftSum4[0],
-        (leftSum8[1] + leftSum8[5]) + leftSum4[1],
-        (leftSum8[2] + leftSum8[6]) + leftSum4[2],
-        (leftSum8[3] + leftSum8[7]) + leftSum4[3]
-    };
-    const Vector4 rightFold = {
-        (rightSum8[0] + rightSum8[4]) + rightSum4[0],
-        (rightSum8[1] + rightSum8[5]) + rightSum4[1],
-        (rightSum8[2] + rightSum8[6]) + rightSum4[2],
-        (rightSum8[3] + rightSum8[7]) + rightSum4[3]
+    const auto foldSum = [] (const Vector8& sum8, const Vector4& sum4)
+    {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+        const Vector4 fold = {
+            (sum8[0] + sum8[4]) + sum4[0],
+            (sum8[1] + sum8[5]) + sum4[1],
+            (sum8[2] + sum8[6]) + sum4[2],
+            (sum8[3] + sum8[7]) + sum4[3]
+        };
+        return 2.0f * ((fold[0] + fold[1]) + (fold[2] + fold[3]));
     };
     BodyOutput output;
-    output.left = 2.0f * ((leftFold[0] + leftFold[1]) + (leftFold[2] + leftFold[3]));
-    output.right = 2.0f * ((rightFold[0] + rightFold[1]) + (rightFold[2] + rightFold[3]));
+    output.left = foldSum(leftSum8, leftSum4);
+    output.right = foldSum(rightSum8, rightSum4);
     if (flushing)
     {
         static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,

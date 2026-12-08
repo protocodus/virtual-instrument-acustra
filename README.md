@@ -39,6 +39,19 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.77 — 2026-12-08 — Difference-form Thiran fractional delay and AVX2 body-state determinism
+
+- String loop fractional delay reads and dispersion handoffs now run the
+  second-order Thiran allpass in `H(1) = 1` difference form via
+  `ProtocodusDSP`'s `Thiran2<double>::ProcessTap`, eliminating cancelling-term
+  rounding impulses during quiet retunes while flushing sub-`1e-100` history.
+- On x86-64 AVX2+FMA3, `BodyBank::renderModes8` now disables FP contraction on
+  mode state updates and final reductions so recursive mode states stay
+  bit-identical to ARM64 and x86-64 SSE2.
+- Across the eight 48 kHz preset demos on ARM64, renders match `1.9.76` to
+  `-112.74` to `-126.83 dBFS` RMS (`-76.14` to `-101.45 dBFS` peak), with
+  all `36/36` construction loudness cells unchanged within `±1.0 LU`.
+
 ### 1.9.76 — 2026-12-08 — Pick construction loudness recalibration after PluckRelease
 
 - Re-leveled the twelve `Pick` cells in
