@@ -16,6 +16,7 @@
 #include "StudioCaptureLoudnessData.h"
 #include "PlayerBodyLoading.h"
 #include "PickBendingProfile.h"
+#include "PluckRelease.h"
 #if !defined(JUKEBOX_SDK)
 #endif
 
@@ -41,6 +42,7 @@
 #endif
 #include <cstdlib>
 #include <limits>
+#include <type_traits>
 
 // Keeps a rarely taken path's body out of the per-sample loop that calls it,
 // where inlined it would cost the loop even when it never runs.
@@ -80,6 +82,24 @@ namespace filters = protocodus::dsp::filters;
 namespace control = protocodus::dsp::control;
 constexpr double piDouble = math::kPi;
 constexpr double sqrt2Double = math::kSqrt2;
+
+// Cubic Hermite lookup into the tabulated Gaussian aperture corner kernel
+// q(z) = phi(|z|) - |z|*Phi(-|z|); q(10) < 7.48e-25, below float precision.
+double gaussianUnitCorner(double z) noexcept
+{
+    if (z >= 10.0)
+        return 0.0;
+    const double scaled = z * 64.0;
+    const int index = static_cast<int>(scaled);
+    const double t = scaled - index;
+    const auto& a = gaussianAperture::cornerTable[index];
+    const auto& b = gaussianAperture::cornerTable[index + 1];
+    const double da = a[1] / 64.0;
+    const double db = b[1] / 64.0;
+    const double difference = b[0] - a[0];
+    return a[0] + t * (da + t * (3.0 * difference - 2.0 * da - db
+        + t * (-2.0 * difference + da + db)));
+}
 
 template <typename T>
 class ConstSpan
@@ -7098,7 +7118,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
     // The thumb's pad took the 1/v alone until 1.9.5, so its edge shrank as
     // it pressed harder and its contact time went as 1/v^2: on Mahogany
     // Steel Thumb a velocity-16 A2 let go over 928 samples, two periods, and
-    // the slip (applyPlectrumSlip), shifted so the line starts at rest in a
+    // the slip (the former discrete plectrum slip), shifted so the line starts at rest in a
     // loop longer than the line, put back harmonics the slow release had
     // taken. Its 2.5-6 kHz share fell 8.5 dB to velocity 80 and rose 5.0 dB
     // again to 48. A soft pad presses less flesh onto the string, not more,
@@ -7364,28 +7384,20 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
         // wave. Avoid evaluating the same constant at every sample.
         if (uniformToPrecision)
             continue;
+        if (!(unslipPole > 0.0) && pick && slipPole > 0.0)
+        {
+            writeContinuousSlipTriangle(loop, length,
+                releasedAmplitude * polarisationGain, localPosition,
+                modes, -1.0 / math::Log(slipPole), aperture);
+            pickReferenceSlopeEnergy += bendRest(0.0);
+            continue;
+        }
         // q(z)=sigma*phi(|z|/sigma)-|z|*Phi(-|z|/sigma), q''=G-delta.
         // For R>=1 the four omitted image tails sum to no more than
         // 4*sigma*(1+sigma)*phi(R)*cornerScale. This R bounds that by epsilon.
         const double radius = sigma * math::Sqrt(-2.0 * math::Log(
             epsilon / (4.0 * sigma * (1.0 + sigma) * cornerScale)));
         const double inverseSigma = 1.0 / sigma;
-        const auto gaussianCorner = [] (double z)
-        {
-            // q(10) < 7.48e-25; farther tails are below float precision.
-            if (z >= 10.0)
-                return 0.0;
-            const double scaled = z * 64.0;
-            const int index = static_cast<int>(scaled);
-            const double t = scaled - index;
-            const auto& a = gaussianAperture::cornerTable[index];
-            const auto& b = gaussianAperture::cornerTable[index + 1];
-            const double da = a[1] / 64.0;
-            const double db = b[1] / 64.0;
-            const double difference = b[0] - a[0];
-            return a[0] + t * (da + t * (3.0 * difference - 2.0 * da - db
-                + t * (-2.0 * difference + da + db)));
-        };
         const auto periodicCorner = [&] (double phase)
         {
             double sum = 0.0;
@@ -7394,7 +7406,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             for (int image = first; image <= last; ++image)
             {
                 const double distance = math::Abs(phase - image);
-                sum += sigma * gaussianCorner(distance * inverseSigma);
+                sum += sigma * gaussianUnitCorner(distance * inverseSigma);
             }
             return sum;
         };
@@ -7405,7 +7417,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             const double absolute = math::Abs(phase);
             const double distance = std::min(absolute, 1.0 - absolute);
             return distance <= radius
-                ? sigma * gaussianCorner(distance * inverseSigma) : 0.0;
+                ? sigma * gaussianUnitCorner(distance * inverseSigma) : 0.0;
         };
         // A light touch at the nth node leaves exactly the modes that have a
         // node there. Averaging the released shape over its n cyclic shifts is
@@ -7555,7 +7567,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
         }
         else if (pick)
         {
-            applyPlectrumSlip(loop, length, slipPole);
+            // Slipped picks (slipPole > 0.0) already returned above.
             pickReferenceSlopeEnergy += bendRest(0.0);
         }
         else
@@ -8720,43 +8732,140 @@ double AcustraEngine::plectrumSlipPole(const Voice& voice,
 // loop's loss and dispersion states start empty, which only agrees with a
 // line that starts at rest there (smoothing the corner across that point and
 // leaving it raised put a broadband click into every note).
-// slipPeriod runs it over any one-period line, at(0) the bridge sample: the
-// loop here, and writePickRelease's 48 kHz reference line.
+// Continuous periodic one-pole ODE (tau dy/dt + y = g(t), b = exp(-1/tau))
+// integrated analytically over piecewise-linear samples g[k]:
+//   y[k] = b y[k-1] + c0 g[k] + c1 g[k-1],
+// where c0 = 1 - tau(1 - b), c1 = tau(1 - b) - b, matching PluckRelease.h's
+// continuous slip operator on smooth corner/bending corrections at(0..N-1).
 namespace
 {
-template <typename At>
-void slipPeriod(const At& at, int length, double slipPole) noexcept
+template <bool SubtractFirst, typename At>
+void slipContinuousPeriod(const At& at, int length, double slipPole) noexcept
 {
     const double b = slipPole;
+    if (!(b > 0.0) || !(b < 1.0) || length <= 0)
+        return;
+    using Sample = std::remove_reference_t<decltype(at(0))>;
+    const double tau = -1.0 / math::Log(b);
+    const double alpha = tau * (1.0 - b);
+    const double c0 = 1.0 - alpha;
+    const double c1 = alpha - b;
     double state = 0.0;
     double weight = 1.0;
     for (int k = 0; k < length; ++k)
     {
-        state += weight * static_cast<double>(at(length - 1 - k));
+        const int curr = length - 1 - k;
+        const int prev = curr == 0 ? length - 1 : curr - 1;
+        const double rhs = c0 * static_cast<double>(at(curr))
+            + c1 * static_cast<double>(at(prev));
+        state += weight * rhs;
         weight *= b;
     }
-    state *= (1.0 - b) / (1.0 - weight);
+    if (1.0 - weight > 0.0)
+        state /= (1.0 - weight);
     double first = 0.0;
+    double previousSample = static_cast<double>(at(length - 1));
     for (int sample = 0; sample < length; ++sample)
     {
-        state = (1.0 - b) * static_cast<double>(at(sample)) + b * state;
-        if (sample == 0)
-            first = state;
-        at(sample) = static_cast<float>(state - first);
+        const double currentSample = static_cast<double>(at(sample));
+        const double rhs = c0 * currentSample + c1 * previousSample;
+        state = b * state + rhs;
+        if constexpr (SubtractFirst)
+        {
+            if (sample == 0)
+                first = state;
+            at(sample) = static_cast<Sample>(state - first);
+        }
+        else
+            at(sample) = static_cast<Sample>(state);
+        previousSample = currentSample;
     }
 }
 } // namespace
 
-void AcustraEngine::applyPlectrumSlip(StringLoop& loop, int length,
-                                      double slipPole) noexcept
+void AcustraEngine::fillContinuousSlipTriangle(int length, double position, int modes,
+                                               double tauSamples, double aperture) noexcept
 {
-    if (!(slipPole > 0.0))
+    if (length <= 0)
         return;
-    slipPeriod([&loop] (int sample) -> float&
+    const int count = std::min(length, static_cast<int>(continuousSlipWave_.size()));
+    const double period = static_cast<double>(count);
+    const double pos = clamp(position, 0.01, 0.95);
+    const detail::ReleasedTriangle triangle(period, pos, std::max(0.0, tauSamples));
+    const auto modeAverage = [modes] (double basePhase, const auto& evaluate) noexcept
     {
-        return loop.delay[static_cast<std::size_t>(
-            maximumDelaySamples - sample - 1)];
-    }, length, slipPole);
+        if (modes <= 1)
+            return evaluate(basePhase);
+        double sum = 0.0;
+        for (int shiftIndex = 0; shiftIndex < modes; ++shiftIndex)
+            sum += evaluate(basePhase
+                + static_cast<double>(shiftIndex) / static_cast<double>(modes));
+        return sum / static_cast<double>(modes);
+    };
+    const double sigma = std::max(aperture, 1.0e-9);
+    const double cornerScale = 1.0 / (pos * (1.0 - pos));
+    const auto cornerCorrection = [&] (double phase) noexcept
+    {
+        const auto images = [&] (double z) noexcept
+        {
+            const double wrapped = z - math::Floor(z + 0.5);
+            double sum = 0.0;
+            // Images |image| >= 3 sit at |wrapped + image| >= 2.5, where q(2.5/sigma)
+            // vanishes (< 7.5e-25) for every Pick aperture sigma <= 0.25.
+            for (int image = -2; image <= 2; ++image)
+                sum += sigma * gaussianUnitCorner(math::Abs(wrapped + image) / sigma);
+            return sum;
+        };
+        return cornerScale * (images(phase) - images(phase - pos));
+    };
+    for (int sample = 0; sample < count; ++sample)
+    {
+        const double phase = static_cast<double>(sample) / period;
+        continuousSlipCorner_[static_cast<std::size_t>(sample)]
+            = modeAverage(phase, cornerCorrection);
+    }
+    if (tauSamples > 0.0)
+    {
+        const double b = math::Exp(-1.0 / tauSamples);
+        slipContinuousPeriod<false>([this] (int sample) -> double&
+        {
+            return continuousSlipCorner_[static_cast<std::size_t>(sample)];
+        }, count, b);
+    }
+    const auto triangleAt = [&] (int sample) noexcept
+    {
+        const double phase = static_cast<double>(sample) / period;
+        if (modes <= 1)
+            return triangle.atTime(static_cast<double>(sample));
+        return modeAverage(phase, [&triangle] (double p) noexcept
+        {
+            return triangle.atPhase(p);
+        });
+    };
+    const double endpoint = triangleAt(0) + continuousSlipCorner_[0];
+    for (int sample = 0; sample < count; ++sample)
+        continuousSlipWave_[static_cast<std::size_t>(sample)]
+            = (triangleAt(sample) + continuousSlipCorner_[static_cast<std::size_t>(sample)])
+            - endpoint;
+}
+
+void AcustraEngine::writeContinuousSlipTriangle(StringLoop& loop, int length, float height,
+                                                float position, int modes,
+                                                double tauSamples,
+                                                float aperture) noexcept
+{
+    if (length <= 0)
+        return;
+    fillContinuousSlipTriangle(length, static_cast<double>(position), modes,
+                               tauSamples, static_cast<double>(aperture));
+    const int writeCount = std::min(length, static_cast<int>(continuousSlipWave_.size()));
+    for (int sample = 0; sample < writeCount; ++sample)
+    {
+        const double value = static_cast<double>(height)
+            * continuousSlipWave_[static_cast<std::size_t>(sample)];
+        loop.delay[static_cast<std::size_t>(wrapDelayIndex(loop.writeIndex - 1 - sample))]
+            = static_cast<float>(value);
+    }
 }
 
 // A pad lets go as its flesh rolls off the string, a smooth unloading
@@ -8948,24 +9057,9 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
         cornerB = 1.0 - 0.5 * apex;
         slopeChange = 1.0 / (apex * (1.0 - apex));
     };
-    const auto unitCorner = [] (double z)
-    {
-        if (z >= 10.0)
-            return 0.0;
-        const double scaled = z * 64.0;
-        const int index = static_cast<int>(scaled);
-        const double t = scaled - index;
-        const auto& a = gaussianAperture::cornerTable[index];
-        const auto& b = gaussianAperture::cornerTable[index + 1];
-        const double da = a[1] / 64.0;
-        const double db = b[1] / 64.0;
-        const double difference = b[0] - a[0];
-        return a[0] + t * (da + t * (3.0 * difference - 2.0 * da - db
-            + t * (-2.0 * difference + da + db)));
-    };
     const auto corner = [&] (double z)
     {
-        return sigma * unitCorner(math::Abs(z) / sigma);
+        return sigma * gaussianUnitCorner(math::Abs(z) / sigma);
     };
     // Query the caller's mode once per waveform; never change it. Outer
     // images whose Gaussian result is exactly saturated can avoid libm's
@@ -9193,14 +9287,13 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
             if (referencePole > 0.0)
             {
                 // The rest line per unit height, from zero at the bridge,
-                // slipped as applyPlectrumSlip slips the loop.
-                const float first = pickReleaseDisplacement_[0];
+                // using the exact continuous-slip integral at 48 kHz.
+                const double referenceTau = -1.0 / math::Log(referencePole);
+                fillContinuousSlipTriangle(grid, static_cast<double>(p), modes,
+                    referenceTau, static_cast<double>(aperture));
                 for (int sample = 0; sample < grid; ++sample)
-                    pickReleaseDisplacement_[static_cast<std::size_t>(sample)] -= first;
-                slipPeriod([this] (int sample) -> float&
-                {
-                    return pickReleaseDisplacement_[static_cast<std::size_t>(sample)];
-                }, grid, referencePole);
+                    pickReleaseDisplacement_[static_cast<std::size_t>(sample)]
+                        = static_cast<float>(-continuousSlipWave_[static_cast<std::size_t>(sample)]);
                 const auto slipped = slippedOn(grid,
                     [this] (int sample)
                     {
@@ -9279,19 +9372,12 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
                 loop.writeIndex - sample))] = frame(sample) - endpoint;
         return referenceSlopeEnergy;
     }
-    const auto restFrame = [&] (int sample)
-    {
-        return -rest * displacementAt(sample);
-    };
+    const double tau = -1.0 / math::Log(slipPole);
+    writeContinuousSlipTriangle(loop, length, rest, p, modes, tau, aperture);
     const auto humpFrame = [&] (int sample)
     {
         return -hump * velocityAt(sample);
     };
-    const float restEndpoint = restFrame(1);
-    for (int sample = 1; sample <= length; ++sample)
-        loop.delay[static_cast<std::size_t>(wrapDelayIndex(
-            loop.writeIndex - sample))] = restFrame(sample) - restEndpoint;
-    applyPlectrumSlip(loop, length, slipPole);
     // The displacement the tip leaves behind is now the slipped one, so the
     // share is of its energy and the cross term is read against it: the
     // same exact solve on what is written.
@@ -9345,7 +9431,7 @@ void AcustraEngine::applyPickBendingCompliance(StringLoop& loop, int length,
         pickReleaseDisplacement_[static_cast<std::size_t>(sample - 1)]
             = static_cast<float>(increment(sample) - endpoint);
     if (slipPole > 0.0)
-        slipPeriod([this] (int sample) -> float&
+        slipContinuousPeriod<true>([this] (int sample) -> float&
         {
             return pickReleaseDisplacement_[static_cast<std::size_t>(sample)];
         }, length, slipPole);
@@ -10265,12 +10351,19 @@ void AcustraEngine::startNote(int string, int harmonic, int midiNote,
     voice.startOrder = ++noteOrder_;
     const float v = clamp(velocity, 0.001f, 1.0f);
     voice.velocity = v;
-    voice.attackPitchCents = 0.0f;
+    // Continuing joins retain attackPitchCents, noteDetuneCents, and the
+    // sounding loops (contactPeriodSamples / configuredDelay) until firePluck
+    // saves repluckOldLoops_ and reconfigures the new attack — matching the
+    // held-key re-pluck branch in noteOn (1/32 release-join bit parity).
     if (!continuing)
+    {
+        voice.attackPitchCents = 0.0f;
         voice.noteDetuneCents = 0.0f;
+    }
     clearReleaseFall(voice);
     voice.mutedStroke = false;
-    configureVoice(voice, string, midiNote, !continuing);
+    if (!continuing)
+        configureVoice(voice, string, midiNote, true);
     voice.onsetSample = sampleClock_;
     if (!continuing)
     {

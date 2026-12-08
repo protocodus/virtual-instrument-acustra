@@ -39,6 +39,21 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.75 — 2026-12-08 — Continuous analytical Pick slip release and release-join parity
+
+- Pick release slip now integrates the continuous one-pole slip equation
+  analytically across the string period and uses the matching piecewise-linear
+  continuous operator on contact-aperture and bending-compliance terms, keeping
+  high-frequency brightness consistent across sample rates and pluck positions
+  while preserving the pinned stiff-string law `1/(1 + B n^2)` within `2.0e-6`.
+- A `1/32`-note release-join re-attack scheduled or strummed before contact now
+  retains the ringing note's pitch and tuning until pluck execution, matching a
+  held-key repeat bit-for-bit.
+- Across the eight 48 kHz preset demos, Pick demos differ from `1.9.74` by
+  `-42.53` to `-50.39 dBFS` RMS (`-20.30` to `-30.02 dBFS` peak), and the
+  remaining demos by `-100.99` to `-126.68 dBFS` RMS (`-77.42` to
+  `-100.63 dBFS` peak) ([Decision log](Docs/decisions.md)).
+
 ### 1.9.74 — 2026-12-08 — 8-wide AVX2/FMA3 body radiation on x86-64
 
 - `BodyBank::render` now dispatches runtime-detected 8-wide AVX2 (no-FMA) and
@@ -1244,15 +1259,18 @@ a triangular release rounded by a Gaussian contact, at a displacement set by
 the force the hand holds; Pluck Position, Touch and velocity move its point,
 width, level and brightness, with a Finger pluck past the 4th fret eased
 slightly bridgeward on the three treble strings by ear while the low E, A and D
-keep the hand's physical distance from the bridge. The Pick adds a fitted release velocity, and every
-technique lets the string slide off a rounded edge, so softer strokes are
-released darker; a fingertip or thumb, unloading smoothly, releases at zero
-phase with a second-order fall above its half-power point. The 0.25 mm effective fingertip edge is fitted to the
-released instrument's note spectra. The released wave starts at rest at
-the bridge, where its rounded corner turns. A short noise burst carries release detail. Most of a steel
-pluck goes into the plane parallel to the top, which reaches the body through
-the saddle's measured rocking and gives partials their beating doublets; the
-two planes are tuned alike and part only where the bridge parts them. Each
+keep the hand's physical distance from the bridge. The Pick adds a fitted
+release velocity, integrating its one-pole edge slip continuously in time
+over the released triangle and its contact and bending terms; every technique
+lets the string slide off a rounded edge, so softer strokes are released
+darker; a fingertip or thumb, unloading smoothly, releases at zero phase with a
+second-order fall above its half-power point. The 0.25 mm effective fingertip
+edge is fitted to the released instrument's note spectra. The released wave
+starts at rest at the bridge, where its rounded corner turns. A short noise
+burst carries release detail. Most of a steel pluck goes into the plane parallel
+to the top, which reaches the body through the saddle's measured rocking and
+gives partials their beating doublets; the two planes are tuned alike and part
+only where the bridge parts them. Each
 loop is the stopped string's own length, on the equal-tempered pitch of its fret, so the
 overtones follow the stiff-string law from there. Through the rocking the
 two planes form a pair of coupled modes a few cents apart, and where a

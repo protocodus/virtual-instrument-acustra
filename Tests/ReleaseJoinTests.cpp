@@ -528,6 +528,62 @@ void splitPrefixPreservesTempoAndFutureMidi()
         expect(splitPerformance(gather, true) == splitPerformance(gather, false),
                "block prefix/suffix processing changed audio with pending MIDI and tempo events");
 }
+
+// A scheduled/strummed continuing join (delaySamples > 0) must defer
+// attackPitchCents, noteDetuneCents, and configureVoice until firePluck
+// so both the pre-contact tail and the merged repeat match a held repeat
+// bit-for-bit.
+void scheduledContinuingJoinMatchesHeldRepeat()
+{
+    const auto renderScheduled = [] (bool keyUp)
+    {
+        auto e = fresh(48000.0, 120.0);
+        acustra::EngineParameters params;
+        params.picking = acustra::PickingTechnique::Pick;
+        params.detune = 0.6f;
+        params.releaseNoise = 0.6f;
+        e->setParameters(params);
+
+        constexpr int warm = 600;
+        const int endpoint = window(48000.0, 120.0);
+        const int reattackAt = warm + endpoint - 50;
+        constexpr int scheduledDelay = 400;
+        const int total = reattackAt + scheduledDelay + 2400;
+        Stereo audio { std::vector<float>(total), std::vector<float>(total) };
+        const auto renderRange = [&] (int first, int last)
+        {
+            while (first < last)
+            {
+                const int count = std::min(127, last - first);
+                e->process(audio[0].data() + first, audio[1].data() + first, count);
+                first += count;
+            }
+        };
+
+        e->noteOn(43, 0.95f, 1);
+        renderRange(0, warm);
+        if (keyUp)
+            e->noteOff(43, 1);
+        renderRange(warm, reattackAt);
+        const float pitchBefore = Access::voice(*e).attackPitchCents;
+        const float detuneBefore = Access::voice(*e).noteDetuneCents;
+        e->beginStrum();
+        e->noteOn(43, 0.95f, 1, scheduledDelay, true);
+        if (keyUp)
+        {
+            const auto& v = Access::voice(*e);
+            expect(v.attackPitchCents == pitchBefore && v.noteDetuneCents == detuneBefore,
+                   "scheduled continuing join overwrote pitch/detune before firePluck");
+            expect(v.pluckDelay > 0 && !v.releaseJoinPending,
+                   "scheduled continuing join failed to arm pluck delay or clear release deadline");
+        }
+        renderRange(reattackAt, total);
+        return audio;
+    };
+
+    expect(renderScheduled(true) == renderScheduled(false),
+           "scheduled continuing release-join diverged from held-key repeat");
+}
 }
 
 int main()
@@ -536,6 +592,7 @@ int main()
     tempoChangesAndFallback(); ownershipControllersAndScheduling();
     queuedPedalReleaseIgnoresEarlierKeyVelocity();
     performerTempoAndEvents(); splitPrefixPreservesTempoAndFutureMidi();
+    scheduledContinuingJoinMatchesHeldRepeat();
     std::cout << "Release join failures: " << failures << '\n';
     return failures == 0 ? 0 : 1;
 }

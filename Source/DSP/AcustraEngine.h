@@ -2056,8 +2056,13 @@ private:
     double plectrumSlipPole(const Voice& voice, float releasedAmplitude,
                             float heldDistance, float soundingLength,
                             float scaleLength, float edgeRadius) const noexcept;
-    static void applyPlectrumSlip(StringLoop& loop, int length,
-                                  double slipPole) noexcept;
+    void writeContinuousSlipTriangle(StringLoop& loop, int length, float height,
+                                     float position, int modes,
+                                     double tauSamples,
+                                     float aperture) noexcept;
+    void fillContinuousSlipTriangle(int length, double position, int modes,
+                                    double tauSamples,
+                                    double aperture) noexcept;
     static void applyPadRelease(StringLoop& loop, int length, double slipPole,
                                 double unslipPole, bool matchHalfPower) noexcept;
     void resetSoundState() noexcept;
@@ -2280,6 +2285,11 @@ private:
     // arrays for the aligned increments shared by its work and merge passes.
     DelayHistory<maximumDelaySamples> pickReleaseDisplacement_ {};
     DelayHistory<maximumDelaySamples> pickReleaseVelocity_ {};
+    // Scratch buffers for continuous analytical slip release (fillContinuousSlipTriangle):
+    // continuousSlipWave_ holds the final unit-height slipped triangle;
+    // continuousSlipCorner_ holds the Gaussian aperture corner correction.
+    std::array<double, maximumDelaySamples> continuousSlipWave_ {};
+    std::array<double, maximumDelaySamples> continuousSlipCorner_ {};
     int nextDispersionSolve_ { 0 };
     // Advanced whenever engine state that configureVoice reads changes; see
     // VoiceConfigurationKey. Starts past the keys' never-matching zero.

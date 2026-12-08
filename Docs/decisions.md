@@ -5,6 +5,76 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-08 — Continuous analytical slip release and release-join continuing-voice parity, 1.9.75 (re-scoped from the 2026-12-08 A–B–C bundle; isolated A–B set rendered, not yet chosen by ear)
+
+**What was being decided.** First, whether to ship three physical-modeling realism
+changes ported from `virtual-instrument-aculyre` on top of `1.9.74` (`ee8e3e1`):
+Bessel re-pluck damping (`FingerContact`), continuous analytical one-pole slip
+release (`PluckRelease`), and reciprocal orthogonal saddle polarization
+rotation (`PolarizationRotation`). After re-scoping out `FingerContact` and
+`PolarizationRotation`, whether to adopt the continuous analytical slip-release
+formulation (`PluckRelease` + `slipContinuousPeriod`) over `1.9.74`'s discrete
+one-pole `applyPlectrumSlip` / `slipPeriod`.
+
+**Prior A–B–C bundle and why it was re-scoped.** The earlier 2026-12-08 A–B–C
+set compared **A** (`efcca11`, `1.9.71`, raw RMS `-29.594031 dBFS`), **B**
+(`ee8e3e1`, `1.9.74`, raw RMS `-29.593838 dBFS`), and **C** (`B` + all three
+mechanisms bundled on `Jumbo Steel Pick`, raw RMS `-30.368610 dBFS`, level-matched
+`B - C` null `-38.665 dBFS` / `-9.071 dB` re `B`). Although the owner chose **C**
+by ear on that Pick audition, review against `CLAUDE.md` blocked `FingerContact`
+and `PolarizationRotation`:
+1. `PolarizationRotation` relied on an unsourced `0.0018 * saddleLeverArm`
+   fanning slope inherited from `AculyreEngine` rather than a guitar saddle
+   measurement.
+2. `FingerContact` caused an un-auditioned `Finger` 12 Hz tremolo step
+   increase (`Acustra.RepeatedPluckRealism` 48 kHz isolated peak ratio `1.42`
+   to `4.36`, onset step `0.017–0.030` to `0.027–0.047`) and a non-vanishing
+   `allpassY1` DC re-anchoring offset as `hold -> 0`.
+3. The owner's choice of bundle **C** did not isolate `PluckRelease` on its own.
+
+Both `FingerContact` and `PolarizationRotation` were withheld (`1.9.74`'s
+`conditionRepluckContact` and bridge/saddle polarization remain unchanged).
+
+**Isolated A–B set for `1.9.75`.** Rendered on `Jumbo Steel Pick`
+(`Docs/audio/midi/04-jumbo-steel-pick.mid`, 48 kHz stereo, 24-bit PCM, 11.1 s
+through `acustra::Performer`), level-matched on whole-file stereo RMS to **A**.
+Not blind; kept outside the repository with its `key.md` (not committed).
+- **A** (`ee8e3e1`, `1.9.74`, shipping engine): raw RMS `-24.171812 dBFS`,
+  peak `-4.598835 dBFS`, trim `0.000000 dB`.
+- **B** (`1.9.75` re-scoped candidate: `PluckRelease` + `slipContinuousPeriod`
+  + `startNote` continuing `1/32` release-join fix): raw RMS `-24.360799 dBFS`,
+  peak `-4.819866 dBFS`, trim `+0.188987 dB` (`-4.630879 dBFS` matched peak).
+  Level-matched `A - B` null difference `-42.572 dBFS` RMS (`-18.401 dB` re **A**),
+  peak `-21.569 dBFS`. Across all eight 48 kHz preset demos, Pick presets
+  (`04`, `05`, `08`) differ from `1.9.74` by `-42.53` to `-50.39 dBFS` RMS
+  (`-20.30` to `-30.02 dBFS` peak), and the remaining presets by `-100.99` to
+  `-126.68 dBFS` RMS (`-77.42` to `-100.63 dBFS` peak) from the continuing
+  release-join parity fix.
+
+**What `1.9.75` changes (zero arbitrary constants).**
+1. `PluckRelease` (`Source/DSP/PluckRelease.h`) + `slipContinuousPeriod`:
+   exact analytical bridge-frame continuous one-pole ODE solution
+   (`ReleasedTriangle`) for Pick release triangles (`<= 0.0028 dB` high-partial
+   error up to Nyquist/2 across fractional positions and periods, zero
+   interpolation treble cut, `<= 0.045 dB` spread across 44.1–192 kHz) and
+   the matching continuous piecewise-linear periodic one-pole operator
+   (`slipContinuousPeriod`) for Gaussian aperture and `applyPickBendingCompliance`
+   increments (`5.1e-8` transfer error, preserving the pinned stiff-string law
+   $1/(1 + B n^2)$ within `2.0e-6` — `1.04e-7` observed in `Acustra.Engine`).
+2. `AcustraEngine::startNote` continuing-voice fix: deferring
+   `attackPitchCents = 0`, `noteDetuneCents = 0`, and `configureVoice` to
+   `firePluck` on continuing 1/32 release-join attacks (including scheduled/strummed
+   joins with `delaySamples > 0`) so they match held-key re-plucks bit-for-bit
+   (`Acustra.ReleaseJoin`).
+
+**The outcome.** The isolated **A–B** set was rendered for the owner's audition,
+and the owner has not listened to this isolated set yet (no listening verdict
+is claimed). Under the project's standing rule that candidates over the
+baseline are taken unless the owner says otherwise (and backed by
+`PluckRelease`'s analytical grid-invariance and stiff-string measurements),
+**B** is built as `1.9.75`. If the owner prefers **A**, discrete slip can
+return in a later version, never by moving this one back.
+
 ## 2026-12-01 — the string's planes part only at the bridge again, 1.9.71 (the fault measured; an A–B set sent; not yet chosen by ear)
 
 **What was asked.** After 1.9.66 and 1.9.70 held the measured body's

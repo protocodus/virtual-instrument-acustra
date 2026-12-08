@@ -9004,7 +9004,8 @@ void testAStaticPickRespectsBendingCompliance()
                         fundamental = std::abs(before);
                     // The pinned static equation under the same Gaussian force
                     // has the flexible eigenvectors and stiffness T*k²+EI*k⁴.
-                    // Slip acts linearly on both shapes and cannot change this ratio.
+                    // Continuous slip acts linearly on both the flexible shape
+                    // and its bending increment, so it preserves this ratio.
                     const double error = std::abs(after - before / (1.0 + B * n * n))
                         / fundamental;
                     worstModalError = std::max(worstModalError, error);

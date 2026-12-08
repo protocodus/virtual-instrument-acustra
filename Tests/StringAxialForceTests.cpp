@@ -248,22 +248,27 @@ void wavesKeepTheUniformTension(int fret)
     }
     const double f0 = std::exp2(fret / 12.0) * topOpenFrequency;
     // The strongest line within 60 Hz of a multiple of f0, 0.05-0.45 s,
-    // through a Hann window.
-    const auto line = [&] (const std::vector<double>& x, double near, double& at)
+    // through a Hann window, plus single-frequency evaluation at `at`.
+    const auto dftAt = [&] (const std::vector<double>& x, double frequency)
     {
         const int first = static_cast<int>(0.05 * rate);
         const int count = static_cast<int>(0.4 * rate);
+        std::complex<double> sum = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            const double window = 0.5 - 0.5 * std::cos(2.0 * pi * (i + 0.5) / count);
+            sum += window * x[static_cast<std::size_t>(first + i)]
+                * std::polar(1.0, -2.0 * pi * frequency * i / rate);
+        }
+        return sum;
+    };
+    const auto line = [&] (const std::vector<double>& x, double near, double& at)
+    {
         double best = 0.0;
         std::complex<double> result = 0.0;
         for (double frequency = near - 60.0; frequency <= near + 60.0; frequency += 0.5)
         {
-            std::complex<double> sum = 0.0;
-            for (int i = 0; i < count; ++i)
-            {
-                const double window = 0.5 - 0.5 * std::cos(2.0 * pi * (i + 0.5) / count);
-                sum += window * x[static_cast<std::size_t>(first + i)]
-                    * std::polar(1.0, -2.0 * pi * frequency * i / rate);
-            }
+            const auto sum = dftAt(x, frequency);
             if (std::abs(sum) > best)
             {
                 best = std::abs(sum);
@@ -277,7 +282,16 @@ void wavesKeepTheUniformTension(int fret)
     {
         double at = 0.0;
         const auto ours = line(b, multiple * f0, at);
-        const auto theirs = line(a, at, at);
+        // Evaluate amplitude and phase of the uniform reference at the same
+        // frequency `at` where the uniform band is checked (`multiple <= 4`,
+        // which asserts `phase < 15.0`); `11, 12` lie beside the longitudinal
+        // resonance and only check resonant peak gain > 10 dB via `line`.
+        // Comparing `line(a, ...)` against `line(b, ...)` across a 0.5 Hz DFT
+        // bin step (`2347.82 Hz` vs `2347.32 Hz` under `PluckRelease` at fret 10,
+        // 4 f0) adds ~36 deg of window-center phase shift from the frequency
+        // offset alone, whereas same-frequency DFT phase agrees closely.
+        double dummyAt = 0.0;
+        const auto theirs = multiple <= 4 ? dftAt(a, at) : line(a, at, dummyAt);
         const double gainDb = 20.0 * std::log10(std::abs(ours) / std::abs(theirs));
         const double phase = std::abs(std::arg(ours / theirs)) * 180.0 / pi;
         std::cout << "waves against uniform at fret " << fret << ", " << multiple << " f0 (" << at << " Hz): "
