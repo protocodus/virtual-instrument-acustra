@@ -14133,13 +14133,14 @@ AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) 
     typedef std::int32_t Mask8 __attribute__((vector_size(32), aligned(4), may_alias));
     typedef float Vector4 __attribute__((vector_size(16), aligned(4), may_alias));
     typedef std::int32_t Mask4 __attribute__((vector_size(16), aligned(4), may_alias));
-    const auto load8 = [] (const Lanes& values, int index)
+    // load8 and store8 pass their 8-wide vector by reference: a lambda does
+    // not take its caller's target("avx2"), and by value the vector would
+    // cross a call whose ABI the missing AVX changes (-Wpsabi).
+    const auto load8 = [] (const Lanes& values, int index) -> const Vector8&
     {
-        Vector8 value;
-        __builtin_memcpy(&value, values.data() + index, sizeof(value));
-        return value;
+        return *reinterpret_cast<const Vector8*>(values.data() + index);
     };
-    const auto store8 = [] (Lanes& values, int index, Vector8 value)
+    const auto store8 = [] (Lanes& values, int index, const Vector8& value)
     {
         __builtin_memcpy(values.data() + index, &value, sizeof(value));
     };
