@@ -25,6 +25,7 @@
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Filters/StringLoss.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
+#include "ProtocodusDSP/Filters/TptStateVariable.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/CpuFeatures.h"
@@ -12646,15 +12647,10 @@ float AcustraEngine::renderReleaseNoise(Voice& voice) noexcept
         voice.releaseNoiseBrushFall *= voice.releaseNoiseBrushFallDecay;
         voice.releaseNoiseBrushRise *= voice.releaseNoiseBrushRiseDecay;
         const float input = xorshiftNoise(voice.releaseNoiseState) * brush;
-        const float v3 = input - voice.releaseNoiseBand2;
-        const float v1 = voice.releaseNoiseBandA1 * voice.releaseNoiseBand1
-                       + voice.releaseNoiseBandA2 * v3;
-        const float v2 = voice.releaseNoiseBand2
-            + voice.releaseNoiseBandA2 * voice.releaseNoiseBand1
-            + voice.releaseNoiseBandA3 * v3;
-        voice.releaseNoiseBand1 = 2.0f * v1 - voice.releaseNoiseBand1;
-        voice.releaseNoiseBand2 = 2.0f * v2 - voice.releaseNoiseBand2;
-        force += voice.releaseNoiseBandK * v1;
+        const auto bands = filters::TptSvfStep(input, voice.releaseNoiseBandA1,
+            voice.releaseNoiseBandA2, voice.releaseNoiseBandA3,
+            voice.releaseNoiseBand1, voice.releaseNoiseBand2);
+        force += voice.releaseNoiseBandK * bands.band;
     }
     voice.releaseNoiseLaunched = voice.releaseNoiseLeak
         * voice.releaseNoiseLaunched + force;
