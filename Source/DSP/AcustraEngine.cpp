@@ -15411,10 +15411,8 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         // rung out, costs nothing and changes no bit.
         float roomPeak = 0.0f;
         {
-            const float target = clamp(targetParameters_.room, 0.0f, 1.0f);
-            const float next = roomAmount_ + parameterSmoothing_ * (target - roomAmount_);
-            roomAmount_ = next == roomAmount_ || math::Abs(target - next) < 1.0e-4f
-                ? target : next;
+            roomAmount_ = control::SettlingGlide(roomAmount_,
+                clamp(targetParameters_.room, 0.0f, 1.0f), parameterSmoothing_);
             if (roomAmount_ != 0.0f || room_.active)
             {
                 if (roomAmount_ != roomSendFor_)
@@ -15466,10 +15464,8 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 {
                     const float target = slot == static_cast<std::size_t>(
                         parameters_.capture) ? 1.0f : 0.0f;
-                    float& mix = captureMix_[slot];
-                    const float next = mix + parameterSmoothing_ * (target - mix);
-                    mix = next == mix || math::Abs(target - next) < 1.0e-4f
-                        ? target : next;
+                    captureMix_[slot] = control::SettlingGlide(captureMix_[slot],
+                        target, parameterSmoothing_);
                 }
                 // Mono uses the right observer directly, without summing
                 // the pair again; its copies and the piezo ignore width.
