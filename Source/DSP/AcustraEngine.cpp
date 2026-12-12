@@ -37,6 +37,7 @@
 #include "ProtocodusDSP/Math/NoiseCurve.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Math/Simd.h"
+#include "ProtocodusDSP/Modal/StringBody.h"
 #include "ProtocodusDSP/Pickups/PickBendingProfile.h"
 
 #include <algorithm>
@@ -89,6 +90,7 @@ namespace
 // The constants are the same double values std::numbers gives.
 namespace math = protocodus::dsp::math;
 namespace filters = protocodus::dsp::filters;
+namespace modal = protocodus::dsp::modal;
 namespace control = protocodus::dsp::control;
 constexpr double piDouble = math::kPi;
 constexpr double sqrt2Double = math::kSqrt2;
@@ -267,18 +269,7 @@ constexpr AnchorTransform wideSteelAnchorTransform { 109.0f, 0.900f, 1.28f,
 // same anchor map, without declaring two nearby fitted modes identical.
 float anchorDetune(const AnchorTransform& anchor, float frequency) noexcept
 {
-    const auto& reference = detail::measuredSteelBodyModes;
-    const auto upper = std::lower_bound(reference.begin(), reference.end(), frequency,
-        [] (const auto& mode, float value) { return mode.frequency < value; });
-    std::size_t nearest = static_cast<std::size_t>(upper - reference.begin());
-    if (nearest == reference.size())
-        --nearest;
-    else if (nearest > 0 && double(frequency) * frequency
-        <= double(reference[nearest - 1].frequency) * reference[nearest].frequency)
-        --nearest;
-    const float alternating = (nearest & 1) == 0 ? 1.0f : -1.0f;
-    return 1.0f + alternating * anchor.asymmetry
-        / math::Sqrt(static_cast<float>(nearest + 1));
+    return modal::NearestModeDetune(detail::measuredSteelBodyModes, frequency, anchor.asymmetry);
 }
 
 // Body outline and cavity, in metres: lower-bout width, body length, mean
@@ -294,17 +285,7 @@ float anchorDetune(const AnchorTransform& anchor, float frequency) noexcept
 //   Jumbo       Gibson SJ-200 (17 x 21 x 4 7/8 in)
 // with the 4 in soundhole a steel-string flat-top carries. The outline
 // fractions are estimates read off those outlines, not published figures.
-struct BodyGeometry
-{
-    float width;
-    float length;
-    float depth;
-    float soundhole;
-    float outline;
-
-    constexpr float topArea() const noexcept { return outline * width * length; }
-    constexpr float volume() const noexcept { return topArea() * depth; }
-};
+using BodyGeometry = modal::BodyGeometry;
 
 constexpr std::array<BodyGeometry, 4> steelStringBodies {{
     { 0.343f, 0.467f, 0.108f, 0.1016f, 0.72f }, // Parlor
@@ -334,202 +315,8 @@ constexpr float normalPlanePluckOffset = -0.006f;
 // bridge force, whose modal residues follow from the same eigenvectors; the
 // force enters as 1/(mu A_p) = V/(rho c^2 A_p), so a common rho c^2 cancels
 // in every ratio taken here.
-struct LowBodyPair
-{
-    float a0Frequency;
-    float t1Frequency;
-    // |residue| times frequency of each mode in the pressure-per-force
-    // response, which is what scales a discrete pole pair's residue; see
-    // configureBody. Both carry the common 1/(rho c^2) already dropped.
-    float a0Weight;
-    float t1Weight;
-    // Driving-point mobility residues: the plate component squared after
-    // mass normalisation. Geometry and force-coordinate factors cancel in
-    // a material ratio taken on the same box.
-    float a0BridgeWeight;
-    float t1BridgeWeight;
-};
-
-float helmholtzFrequency(const BodyGeometry& body) noexcept
-{
-    // Rigid-walled Helmholtz resonance with Rayleigh's flanged-end correction
-    // of 0.85 r at each face of a 3 mm top.
-    constexpr float soundSpeed = 343.0f;
-    const float radius = 0.5f * body.soundhole;
-    const float area = pi * radius * radius;
-    const float neck = 0.003f + 1.7f * radius;
-    return soundSpeed / twoPi
-        * math::Sqrt(area / (body.volume() * neck));
-}
-
-LowBodyPair coupledLowBodyPair(float plateFrequency, float cavitySpringFrequency,
-                               float helmholtz, float depth) noexcept
-{
-    const double wp0 = twoPi * plateFrequency;
-    const double wa = twoPi * cavitySpringFrequency;
-    const double wh = twoPi * helmholtz;
-    const double sum = wp0 * wp0 + wa * wa + wh * wh;
-    const double product = wp0 * wp0 * wh * wh;
-    const double discriminant = math::Sqrt(std::max(sum * sum - 4.0 * product, 0.0));
-    const double lambdas[] { 0.5 * (sum - discriminant), 0.5 * (sum + discriminant) };
-    LowBodyPair pair {};
-    float* frequencies[] { &pair.a0Frequency, &pair.t1Frequency };
-    float* weights[] { &pair.a0Weight, &pair.t1Weight };
-    float* bridgeWeights[] { &pair.a0BridgeWeight, &pair.t1BridgeWeight };
-    for (int mode = 0; mode < 2; ++mode)
-    {
-        const double lambda = lambdas[mode];
-        // Second row of (K - lambda M) phi = 0 with the hole part taken as 1:
-        // phi_p + (1 - lambda/wh^2) phi_h = 0, then mass-normalise.
-        const double platePart = -(1.0 - lambda / (wh * wh));
-        const double massNorm = math::Sqrt(platePart * platePart / (wa * wa)
-                                          + 1.0 / (wh * wh));
-        const double phiPlate = platePart / massNorm;
-        const double phiHole = 1.0 / massNorm;
-        // Force enters on the plate coordinate as V/A_p = depth; the output is
-        // the sum of both volume velocities.
-        const double residue = (phiPlate + phiHole) * phiPlate * depth;
-        const double frequency = math::Sqrt(lambda) / twoPi;
-        *frequencies[mode] = static_cast<float>(frequency);
-        *weights[mode] = static_cast<float>(math::Abs(residue) * frequency);
-        *bridgeWeights[mode] = static_cast<float>(phiPlate * phiPlate);
-    }
-    return pair;
-}
-
-// What one Shape does to the anchor bank: the A0 group (every mode below
-// 150 Hz) and T1 are retuned and reweighted by the coupled pair, and every
-// plate mode above T1 follows the equal-thickness plate law f ~ 1/A_p with
-// its radiation scaled by the plate area it radiates from. Every factor is
-// exactly 1 for the anchor shape, which is what keeps it bit-identical.
-struct BodyShapeMorph
-{
-    int a0Index { -1 };
-    int t1Index { -1 };
-    // Where a bridge bank's T1 group ends when the same factors are applied
-    // to it: half way (on a log scale) from the measured radiation T1 to the
-    // next radiation mode, so a bridge mode takes the class of the radiation
-    // mode it sits beside. Cut at T1 itself, a bridge T1 fitted a few hertz
-    // above the radiation's would take the plate factor and land a semitone
-    // from the radiation T1 under every Shape but the anchor's.
-    float t1UpperHz { 0.0f };
-    float a0Frequency { 1.0f };
-    float a0Level { 1.0f };
-    float t1Frequency { 1.0f };
-    float t1Level { 1.0f };
-    float plateFrequency { 1.0f };
-    float plateLevel { 1.0f };
-    // Coupled driving-point participation, including the box's V/A_p^2
-    // force-coordinate factor and the material's modal mass.
-    float a0BridgeLevel { 1.0f };
-    float t1BridgeLevel { 1.0f };
-};
-
+using BodyShapeMorph = modal::BodyShapeMorph;
 constexpr float lowBodyGroupUpperHz = 150.0f;
-
-BodyShapeMorph bodyShapeMorph(ConstSpan<detail::MeasuredBodyMode> bank,
-                              const AnchorTransform& anchor,
-                              const BodyGeometry& anchorBody,
-                              const BodyGeometry& body) noexcept
-{
-    BodyShapeMorph morph;
-    // A0 is the strongest radiating mode below 150 Hz, T1 the strongest
-    // between there and 260 Hz, read from the measured force paths.
-    const auto weight = [] (const detail::MeasuredBodyMode& mode)
-    {
-        return math::Hypot(mode.leftReal, mode.leftImaginary)
-             + math::Hypot(mode.rightReal, mode.rightImaginary)
-             + math::Hypot(mode.upperReal, mode.upperImaginary);
-    };
-    int a0Index = -1;
-    for (int index = 0; index < static_cast<int>(bank.size()); ++index)
-    {
-        const auto& mode = bank[static_cast<std::size_t>(index)];
-        if (mode.frequency < lowBodyGroupUpperHz)
-        {
-            if (a0Index < 0 || weight(mode) > weight(bank[static_cast<std::size_t>(a0Index)]))
-                a0Index = index;
-        }
-        else if (mode.frequency < 260.0f)
-        {
-            if (morph.t1Index < 0
-                || weight(mode) > weight(bank[static_cast<std::size_t>(morph.t1Index)]))
-                morph.t1Index = index;
-        }
-    }
-    morph.a0Index = a0Index;
-    if (morph.t1Index >= 0)
-    {
-        const float t1 = bank[static_cast<std::size_t>(morph.t1Index)].frequency;
-        float next = std::numeric_limits<float>::infinity();
-        for (const auto& mode : bank)
-            if (mode.frequency > t1)
-                next = std::min(next, mode.frequency);
-        morph.t1UpperHz = math::IsFinite(next) ? math::Sqrt(t1 * next) : t1;
-    }
-    const bool sameBox = body.width == anchorBody.width
-        && body.length == anchorBody.length && body.depth == anchorBody.depth
-        && body.soundhole == anchorBody.soundhole
-        && body.outline == anchorBody.outline;
-    if (a0Index < 0 || morph.t1Index < 0 || sameBox)
-        return morph;
-
-    // The anchor's own pair, as the anchor transform leaves it.
-    const auto anchored = [&] (int index)
-    {
-        const auto& mode = bank[static_cast<std::size_t>(index)];
-        return mode.frequency * anchorModeFactor(anchor, mode.frequency,
-                                                 index == morph.t1Index)
-            * anchorDetune(anchor, mode.frequency);
-    };
-    const float a0 = anchored(a0Index);
-    const float t1 = anchored(morph.t1Index);
-    const float anchorHelmholtz = helmholtzFrequency(anchorBody);
-    // Invert the sum and product identities for the plate's two frequencies.
-    const float plate = a0 * t1 / anchorHelmholtz;
-    const float cavitySpringSquared = a0 * a0 + t1 * t1 - plate * plate
-                                    - anchorHelmholtz * anchorHelmholtz;
-    if (!(cavitySpringSquared > 0.0f))
-        return morph;
-    const float cavitySpring = math::Sqrt(cavitySpringSquared);
-    const float anchorDepth = anchorBody.volume() / anchorBody.topArea();
-    const auto reference = coupledLowBodyPair(plate, cavitySpring,
-                                              anchorHelmholtz, anchorDepth);
-
-    // The target box: the plate keeps its thickness, so its frequencies go as
-    // 1/A_p and its mass as A_p; the cavity spring on it, mu A_p^2 / m_p, then
-    // goes as A_p / V.
-    const float areaRatio = body.topArea() / anchorBody.topArea();
-    const float targetPlate = plate / areaRatio;
-    const float targetSpring = cavitySpring
-        * math::Sqrt((body.topArea() / body.volume())
-                    / (anchorBody.topArea() / anchorBody.volume()));
-    const auto target = coupledLowBodyPair(targetPlate, targetSpring,
-                                           helmholtzFrequency(body),
-                                           body.volume() / body.topArea());
-    morph.a0Frequency = target.a0Frequency / reference.a0Frequency;
-    morph.t1Frequency = target.t1Frequency / reference.t1Frequency;
-    morph.a0Level = target.a0Weight / reference.a0Weight;
-    morph.t1Level = target.t1Weight / reference.t1Weight;
-    // The force-to-plate-velocity residue in volume coordinates is
-    // phi_plate^2 * V/(rho*c^2*A_p^2). Its geometry factor is depth/area;
-    // omitting it kept the bridge's A0/T1 participation fixed while the
-    // radiation and the same coupled eigenvectors moved with Shape.
-    const float bridgeGeometry = (body.depth / anchorBody.depth) / areaRatio;
-    morph.a0BridgeLevel = bridgeGeometry
-        * target.a0BridgeWeight / reference.a0BridgeWeight;
-    morph.t1BridgeLevel = bridgeGeometry
-        * target.t1BridgeWeight / reference.t1BridgeWeight;
-    morph.plateFrequency = 1.0f / areaRatio;
-    // A plate mode's peak pressure per unit bridge force is the same at any
-    // size: its modal mass and its radiating volume velocity both go as A_p.
-    // A mode keeps its continuous residue when its pole moves (configureBody),
-    // and its peak goes as residue over frequency, so the residue goes as the
-    // frequency, 1/A_p. Scaling it by A_p put the peaks at A_p^2: plate
-    // modes 4.7 dB too quiet on the Parlor and 1.6 dB too loud on the Jumbo.
-    morph.plateLevel = 1.0f / areaRatio;
-    return morph;
-}
 
 // The box the anchor describes: the bank is heard unwarped in the
 // Dreadnought slot, where every morph factor is exactly 1.
@@ -689,47 +476,14 @@ BodyShapeMorph bodyConstructionMorph(ConstSpan<detail::MeasuredBodyMode> bank,
                                      const BodyGeometry& body,
                                      BodyMaterial material) noexcept
 {
-    auto morph = bodyShapeMorph(bank, anchor, referenceBody, body);
-    // Preserve every existing Spruce construction, including its exact
-    // floating-point arithmetic and calibrated Shape response.
-    if (material == BodyMaterial::Spruce || morph.a0Index < 0 || morph.t1Index < 0)
-        return morph;
     const auto wood = woodFactorsFor(material);
-    const auto anchored = [&] (int index)
+    const auto anchored = [&](float frequency, bool t1)
     {
-        const auto& mode = bank[static_cast<std::size_t>(index)];
-        return mode.frequency * anchorModeFactor(anchor, mode.frequency,
-                                                 index == morph.t1Index)
-            * anchorDetune(anchor, mode.frequency);
+        return frequency * anchorModeFactor(anchor, frequency, t1)
+            * anchorDetune(anchor, frequency);
     };
-    const float a0 = anchored(morph.a0Index);
-    const float t1 = anchored(morph.t1Index);
-    const float referenceHelmholtz = helmholtzFrequency(referenceBody);
-    const float plate = a0 * t1 / referenceHelmholtz;
-    const float springSquared = a0 * a0 + t1 * t1 - plate * plate
-        - referenceHelmholtz * referenceHelmholtz;
-    if (!(springSquared > 0.0f))
-        return morph;
-    const float areaRatio = body.topArea() / referenceBody.topArea();
-    const float shapedPlate = plate / areaRatio;
-    const float shapedSpring = math::Sqrt(springSquared)
-        * math::Sqrt((body.topArea() / body.volume())
-                    / (referenceBody.topArea() / referenceBody.volume()));
-    const float helmholtz = helmholtzFrequency(body);
-    const float depth = body.volume() / body.topArea();
-    const auto reference = coupledLowBodyPair(shapedPlate, shapedSpring,
-                                               helmholtz, depth);
-    // The cavity and soundhole do not change when only top material does.
-    // k_p/m_p changes by stiffness/mass; mu*A_p^2/m_p by inverse mass.
-    const auto target = coupledLowBodyPair(shapedPlate * wood.frequency,
-        shapedSpring / math::Sqrt(wood.mass), helmholtz, depth);
-    morph.a0Frequency *= target.a0Frequency / reference.a0Frequency;
-    morph.t1Frequency *= target.t1Frequency / reference.t1Frequency;
-    morph.a0Level *= target.a0Weight / reference.a0Weight;
-    morph.t1Level *= target.t1Weight / reference.t1Weight;
-    morph.a0BridgeLevel *= target.a0BridgeWeight / reference.a0BridgeWeight;
-    morph.t1BridgeLevel *= target.t1BridgeWeight / reference.t1BridgeWeight;
-    return morph;
+    return modal::MorphStringBody<double>(bank, anchored, referenceBody, body,
+        wood.frequency, wood.mass, lowBodyGroupUpperHz);
 }
 
 struct ModalPole
