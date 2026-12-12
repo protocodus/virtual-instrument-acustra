@@ -3454,121 +3454,15 @@ void AcustraEngine::StringLoop::write(float value) noexcept
     writeIndex = wrapDelayIndex(writeIndex + 1);
 }
 
-void AcustraEngine::StringLoop::GestureContact::configure(
-    float strength, int relaxationSamples) noexcept
-{
-    const double r = AcustraEngine::clamp(strength, 0.0f, 0.22f);
-    const double c = -math::Exp(-1.0 / std::max(1, relaxationSamples));
-    coupling = static_cast<float>(math::Sqrt(r * (1.0 - c * c)));
-    memoryGain = static_cast<float>(-c);
-    offsetScale = static_cast<float>(0.5 * math::Sqrt(r * (1.0 - c) / (1.0 + c)));
-    withdrawalSamples = std::max(1, relaxationSamples);
-    withdrawalInverseSamples = 1.0f / static_cast<float>(withdrawalSamples);
-    withdrawalScale = 1.0f;
-    active = r > 0.0;
-}
-
-void AcustraEngine::StringLoop::GestureContact::withdraw(int remainingSamples) noexcept
-{
-    // The bridge can keep driving a released string, so its contact storage
-    // need not be zero at the fixed return-to-open deadline. Lift the hand
-    // during its final relaxation interval, reaching zero offset on the last
-    // sample before that deadline. Smoothstep has zero endpoint velocity.
-    const float x = AcustraEngine::clamp(
-        static_cast<float>(remainingSamples - 1) * withdrawalInverseSamples,
-        0.0f, 1.0f);
-    withdrawalScale = x * x * (3.0f - 2.0f * x);
-}
-
-void AcustraEngine::StringLoop::GestureContact::scatter(
-    float& first, float& second) noexcept
-{
-    if (!seeded)
-    {
-        previousIncoming = { first, second };
-        seeded = true;
-        return;
-    }
-    const float incomingFirst = first - previousIncoming[0];
-    const float incomingSecond = second - previousIncoming[1];
-    // The nut inversion is folded into this line: the physical waves at
-    // the contact have opposite signs. A resistive equal-impedance shunt
-    // consequently acts on their difference. A relaxing contact's scattering
-    // matrix on that velocity difference and its internal state is
-    // [[1-r+r*c, sqrt(r*(1-c*c))], [sqrt(r*(1-c*c)), -c]].
-    // Its eigenvalues are 1 and -r-(1-r)*c, both bounded by one. Thus wave
-    // velocity power plus stored contact energy cannot increase. Unlike a
-    // fixed viscous clamp, this has unity DC transfer: its displacement
-    // offset relaxes to zero rather than storing a late release pluck.
-    // Scaling both coefficients by f gives the same instantaneous passive
-    // matrix with strength r*f*f. Moving the hand also contributes the
-    // bounded velocity term -delta(K*f)*oldMemory to the first wave (and its
-    // opposite to the second). That physical withdrawal work is not covered
-    // by the fixed-contact passivity proof above.
-    memory = (coupling * withdrawalScale) * (incomingFirst - incomingSecond)
-        + memoryGain * memory;
-    previousIncoming = { first, second };
-    const float offset = (offsetScale * withdrawalScale) * memory;
-    // This is the integral of the matrix's outgoing velocity, expressed
-    // without a accumulating displacement integrator's rounding drift.
-    first -= offset;
-    second += offset;
-}
-
 void AcustraEngine::StringLoop::beginGestureContact(
     float position, float strength, int relaxationSamples) noexcept
 {
-    gestureContact = {};
-    const float length = AcustraEngine::clamp(currentDelay,
-        8.0f, static_cast<float>(delay.size()) - 2.0f);
-    const float first = AcustraEngine::clamp(
-        0.5f * length * AcustraEngine::clamp(position, 0.02f, 0.98f),
-        1.0f, 0.5f * length - 1.0f);
-    const float second = length - first;
-    gestureContact.firstAge = static_cast<int>(first);
-    gestureContact.secondAge = static_cast<int>(second);
-    const float a = first - static_cast<float>(gestureContact.firstAge);
-    const float b = second - static_cast<float>(gestureContact.secondAge);
-    gestureContact.firstFraction = a;
-    gestureContact.secondFraction = b;
-    // Interpolate the physical contact and distribute its reaction with
-    // the transpose of the same operator. Normalizing the signed spatial
-    // vector to squared norm 2 retains the two-port velocity-energy proof,
-    // even when the two fractional phases differ. Scale r by the original
-    // mean squared norm so interpolation does not increase contact force.
-    // The two supports remain disjoint at the existing endpoint limits.
-    const float power = 0.5f * ((1.0f - a) * (1.0f - a) + a * a
-                             + (1.0f - b) * (1.0f - b) + b * b);
-    const float scale = 1.0f / math::Sqrt(power);
-    gestureContact.spatialWeights = {
-        (1.0f - a) * scale, a * scale,
-        (1.0f - b) * scale, b * scale };
-    gestureContact.configure(AcustraEngine::clamp(strength, 0.0f, 0.22f)
-        * power, relaxationSamples);
+    gestureContact.Begin(delay.size(), currentDelay, position, strength, relaxationSamples);
 }
 
 void AcustraEngine::StringLoop::applyGestureContact() noexcept
 {
-    auto& first = delay[static_cast<std::size_t>(wrapDelayIndex(
-        writeIndex - 1 - gestureContact.firstAge))];
-    auto& firstNext = delay[static_cast<std::size_t>(wrapDelayIndex(
-        writeIndex - 2 - gestureContact.firstAge))];
-    auto& second = delay[static_cast<std::size_t>(wrapDelayIndex(
-        writeIndex - 1 - gestureContact.secondAge))];
-    auto& secondNext = delay[static_cast<std::size_t>(wrapDelayIndex(
-        writeIndex - 2 - gestureContact.secondAge))];
-    const auto& w = gestureContact.spatialWeights;
-    float gatheredFirst = w[0] * first + w[1] * firstNext;
-    float gatheredSecond = w[2] * second + w[3] * secondNext;
-    const float incomingFirst = gatheredFirst;
-    const float incomingSecond = gatheredSecond;
-    gestureContact.scatter(gatheredFirst, gatheredSecond);
-    const float changeFirst = gatheredFirst - incomingFirst;
-    const float changeSecond = gatheredSecond - incomingSecond;
-    first += w[0] * changeFirst;
-    firstNext += w[1] * changeFirst;
-    second += w[2] * changeSecond;
-    secondNext += w[3] * changeSecond;
+    gestureContact.Apply(delay, writeIndex);
 }
 
 double AcustraEngine::BridgeMode::processPast(double input) noexcept
