@@ -13,6 +13,7 @@
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
+#include "ProtocodusDSP/Filters/WaveguideStorage.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
@@ -613,46 +614,7 @@ private:
     // A copied history carries its ring size and only its live storage;
     // dormant samples are never read, and prepare clears any enlarged span.
     template <std::size_t Capacity>
-    class DelayHistory
-    {
-    public:
-        DelayHistory() noexcept : values_ {} {}
-        DelayHistory(const DelayHistory& other) noexcept : mask_(other.mask_)
-        {
-            std::copy_n(other.values_.begin(), size(), values_.begin());
-        }
-        DelayHistory& operator=(const DelayHistory& other) noexcept
-        {
-            if (this != &other)
-            {
-                mask_ = other.mask_;
-                std::copy_n(other.values_.begin(), size(), values_.begin());
-            }
-            return *this;
-        }
-        void prepareSize(std::size_t samples) noexcept
-        {
-            assert(samples > 0 && samples <= Capacity
-                && (samples & (samples - 1)) == 0);
-            mask_ = samples - 1;
-            fill(0.0f);
-        }
-        std::size_t size() const noexcept { return mask_ + 1; }
-        float& operator[](std::size_t index) noexcept { return values_[index & mask_]; }
-        const float& operator[](std::size_t index) const noexcept { return values_[index & mask_]; }
-        float* data() noexcept { return values_.data(); }
-        const float* data() const noexcept { return values_.data(); }
-        float* begin() noexcept { return values_.data(); }
-        const float* begin() const noexcept { return values_.data(); }
-        float* end() noexcept { return begin() + size(); }
-        const float* end() const noexcept { return begin() + size(); }
-        void fill(float value) noexcept { std::fill_n(begin(), size(), value); }
-    private:
-        // Deliberately no member initializer: copying an active prefix must
-        // not first zero the full capacity. The default constructor does.
-        std::array<float, Capacity> values_;
-        std::size_t mask_ { Capacity / 4 - 1 };
-    };
+    using DelayHistory = protocodus::dsp::filters::ActiveDelayHistory<Capacity>;
 #else
     template <std::size_t Capacity>
     using DelayHistory = std::array<float, Capacity>;
@@ -1198,20 +1160,8 @@ private:
 
     // Old contact packets feed the continuing string, without another port.
     // One maximum transport history plus its bounded fractional IIR drain.
-    struct RepluckArrivals
-    {
-        static constexpr int capacity = 2 * maximumDelaySamples;
-        std::array<DelayHistory<capacity>, 2> wave {};
-        int readIndex { 0 };
-        int remaining { 0 };
-        bool overflow { false };
-        void clear() noexcept;
-        // This queue's pending arrivals become the retained wave's, as a
-        // copy and a clear would leave both, touching only the pending span.
-        void moveTo(RepluckArrivals& retained) noexcept;
-        void add(int offset, float normal, float parallel) noexcept;
-        std::array<float, 2> process() noexcept;
-    };
+    using RepluckArrivals = protocodus::dsp::filters::WaveguideArrivals<
+        2 * maximumDelaySamples, ACUSTRA_EXTENDED_SAMPLE_RATES != 0>;
 
     struct PickingGesture
     {
