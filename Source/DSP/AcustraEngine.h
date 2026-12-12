@@ -12,6 +12,7 @@
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
+#include "ProtocodusDSP/Filters/Thiran.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
@@ -1095,13 +1096,7 @@ private:
     // loop carries every subsequent round trip.
     struct ContactTravel
     {
-        struct Tap
-        {
-            int whole { 0 };
-            int order { 0 };
-            double a1 { 0.0 }, a2 { 0.0 };
-            double y1 { 0.0 }, y2 { 0.0 };
-        };
+        using Tap = protocodus::dsp::filters::ThiranDelayTap;
         DelayHistory<maximumDelaySamples> history {};
         std::array<Tap, 2> taps {};
         int writeIndex { 0 };
@@ -1110,11 +1105,6 @@ private:
         bool active { false };
         void reset(float directDelay, float nutDelay) noexcept;
         std::array<float, 2> process(float source) noexcept;
-        // Fractional sections ahead of the integer flight time. Release
-        // packets are then queued with immutable arrival times, so the next
-        // contact can adopt its own geometry without moving older packets.
-        std::array<float, 2> processFractional(float source) noexcept;
-        bool fractionalQuiet(double bound) const noexcept;
     };
 
     // Everything configureVoice's result depends on, reduced to what it is
@@ -1714,7 +1704,9 @@ private:
         ContactTravel contactTravel {};
         std::array<float, maximumLegatoContactSamples + 1> legatoContactPulse {};
         ContactTravel legatoContactTravel {};
-        ContactTravel releaseNoiseTravel {};
+        // The arrival queue owns the integer flight times of released
+        // packets, so the two allpasses only need the last two inputs.
+        protocodus::dsp::filters::ThiranFractionalPair releaseNoiseTravel {};
     };
 
     struct BodyOutput
