@@ -22,6 +22,7 @@
 #include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/Biquad.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
+#include "ProtocodusDSP/Filters/Repluck.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Filters/StringDispersion.h"
 #include "ProtocodusDSP/Filters/StringLoss.h"
@@ -7346,14 +7347,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             freshEnergy += work[0];
             cross += work[1];
         }
-        // A prescribed stroke can supply its fresh release's work, not an
-        // extra positive interference term from a coherently ringing wave.
-        // Reduce force only when that cross term is positive; cancellation
-        // may dissipate work, and never boosts a softer stroke. This is a
-        // conservative authored work bound, not a fitted hand-force law.
-        if (cross > 0.0 && freshEnergy > 0.0)
-            voice.repluckForceGain = static_cast<float>(freshEnergy
-                / (cross + math::Sqrt(cross * cross + freshEnergy * freshEnergy)));
+        voice.repluckForceGain = filters::RepluckGain(freshEnergy, cross);
         for (int plane = 0; plane < 2; ++plane)
             mergeRepluckLoop(voice.loops[static_cast<std::size_t>(plane)],
                 repluckOldLoops_[static_cast<std::size_t>(plane)], voice.repluckForceGain,
@@ -7625,215 +7619,27 @@ void AcustraEngine::conditionRepluckContact(StringLoop& loop,
                                             float position,
                                             bool stopVelocity, float engagement) noexcept
 {
-    if (!(position > 0.0f && position < 1.0f) || !(engagement > 0.0f))
-        return;
-    const float period = loop.currentDelay;
-    const int length = std::clamp(static_cast<int>(math::Ceil(period)) + 1,
-                                  4, static_cast<int>(loop.delay.size()) - 2);
-    const auto at = [&] (int age) -> float&
-    {
-        return loop.delay[static_cast<std::size_t>(
-            wrapDelayIndex(loop.writeIndex - 1 - age))];
-    };
-    // The same fractional taps as displacementAt: include their complete
-    // read prehistory rather than rounding the period/contact to a grid.
-    const float travel = 0.5f * period * position;
-    const float reflected = period - travel;
-    const int directAge = static_cast<int>(travel);
-    const int reflectedAge = static_cast<int>(reflected);
-    const double directFraction = travel - directAge;
-    const double reflectedFraction = reflected - reflectedAge;
-    std::array<std::array<int, 8>, 2> ages {};
-    std::array<std::array<double, 8>, 2> weights {};
-    ages[0] = { reflectedAge, reflectedAge + 1, directAge, directAge + 1 };
-    weights[0] = { 1.0 - reflectedFraction, reflectedFraction,
-                   -(1.0 - directFraction), -directFraction };
-    // One ideal cyclic advance of the same field, minus its current point
-    // observation, is the local velocity functional in wave/sample units.
-    for (int tap = 0; tap < 4; ++tap)
-    {
-        ages[1][static_cast<std::size_t>(tap)]
-            = (ages[0][static_cast<std::size_t>(tap)] + length - 1) % length;
-        weights[1][static_cast<std::size_t>(tap)]
-            = weights[0][static_cast<std::size_t>(tap)];
-        ages[1][static_cast<std::size_t>(tap + 4)]
-            = ages[0][static_cast<std::size_t>(tap)];
-        weights[1][static_cast<std::size_t>(tap + 4)]
-            = -weights[0][static_cast<std::size_t>(tap)];
-    }
-    const int axes = stopVelocity ? 2 : 1;
-    // Only the fractional observation taps change the integrated contact
-    // weight. Order their event ages once instead of scanning all twelve
-    // taps at every string sample in both passes. Coincident taps still sum
-    // in their original per-axis order, so the constraint and its rounding
-    // are unchanged even when the contact's two sides overlap.
-    struct ContactEvent
-    {
-        int age {};
-        std::array<double, 2> weight {};
-    };
-    std::array<ContactEvent, 12> events {};
-    int eventCount = 0;
-    for (int axis = 0; axis < axes; ++axis)
-        for (int tap = 0; tap < (axis == 0 ? 4 : 8); ++tap)
-        {
-            const int age = ages[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)];
-            if (age < 0 || age >= length)
-                continue;
-            int event = 0;
-            while (event < eventCount && events[static_cast<std::size_t>(event)].age < age)
-                ++event;
-            if (event < eventCount && events[static_cast<std::size_t>(event)].age == age)
-                continue;
-            for (int next = eventCount; next > event; --next)
-                events[static_cast<std::size_t>(next)] = events[static_cast<std::size_t>(next - 1)];
-            events[static_cast<std::size_t>(event)].age = age;
-            ++eventCount;
-        }
-    for (int event = 0; event < eventCount; ++event)
-        for (int axis = 0; axis < axes; ++axis)
-            for (int tap = 0; tap < (axis == 0 ? 4 : 8); ++tap)
-                if (events[static_cast<std::size_t>(event)].age
-                    == ages[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)])
-                    events[static_cast<std::size_t>(event)].weight[static_cast<std::size_t>(axis)]
-                        += weights[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)];
-    const std::array<double, 2> noWeight {};
-    // The static point-force triangle is the ideal string's Green function.
-    // Use its discrete counterpart h: cyclic Laplacian(h) = contactWeight,
-    // so <Ds,Dh> = displacementAt(p). Removing its slope-orthogonal component
-    // makes the retained displacement zero under the hand and gives exactly
-    // E_after = E_before - cross^2/norm before float rounding. The wrap-edge
-    // difference belongs to this norm too. Integrating the sparse contact
-    // weights twice solves h without allocating a delay-sized scratch array.
-    // This is a preceding-hold approximation, not a resolved tool trajectory
-    // or a full string/body energy ledger. Fractional-period discretisation
-    // and copied filter memories remain outside that physical claim. The
-    // ordinary intrinsic string loss still damps uncoupled modes; there is
-    // no second string branch or artificial post-release tail on a merge.
-    std::array<double, 2> firstSlope {}, cross {}, norm {}, cumulativeWeight {},
-                          wave {}, waveSum {};
-    for (int axis = 0; axis < axes; ++axis)
-        for (int tap = 0; tap < (axis == 0 ? 4 : 8); ++tap)
-            firstSlope[static_cast<std::size_t>(axis)]
-                += (length - 1 - ages[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)])
-                    * weights[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)] / length;
-    double mixedNorm = 0.0;
-    double previous = at(length - 1);
-    int nextEvent = 0;
-    for (int age = 0; age < length; ++age)
-    {
-        const double current = at(age);
-        for (int axis = 0; axis < axes; ++axis)
-        {
-            const auto a = static_cast<std::size_t>(axis);
-            const double slope = firstSlope[a] - cumulativeWeight[a];
-            cross[a] += (current - previous) * slope;
-            norm[a] += slope * slope;
-            wave[a] += slope;
-            waveSum[a] += wave[a];
-        }
-        mixedNorm += (firstSlope[0] - cumulativeWeight[0])
-                   * (firstSlope[1] - cumulativeWeight[1]);
-        const auto& contactWeight = nextEvent < eventCount
-                && events[static_cast<std::size_t>(nextEvent)].age == age
-            ? events[static_cast<std::size_t>(nextEvent++)].weight : noWeight;
-        for (int axis = 0; axis < axes; ++axis)
-            cumulativeWeight[static_cast<std::size_t>(axis)]
-                += contactWeight[static_cast<std::size_t>(axis)];
-        previous = current;
-    }
-    if (!(norm[0] > 0.0) || !math::IsFinite(cross[0]))
-        return;
-    std::array<double, 2> removed { cross[0] / norm[0], 0.0 };
-    const double determinant = norm[0] * norm[1] - mixedNorm * mixedNorm;
-    if (stopVelocity && determinant > 1.0e-12 * norm[0] * norm[1])
-    {
-        removed[0] = (cross[0] * norm[1] - cross[1] * mixedNorm) / determinant;
-        removed[1] = (cross[1] * norm[0] - cross[0] * mixedNorm) / determinant;
-    }
-    // A compliant catch removes a fraction of the rigid correction. The
-    // slope-energy removed is then (2g - g*g) times the rigid removal.
-    removed[0] *= engagement;
-    removed[1] *= engagement;
-    if (removed[0] == 0.0 && removed[1] == 0.0)
-        return;
-    cumulativeWeight = {};
-    wave = {};
-    nextEvent = 0;
-    for (int age = 0; age < length; ++age)
-    {
-        const auto& contactWeight = nextEvent < eventCount
-                && events[static_cast<std::size_t>(nextEvent)].age == age
-            ? events[static_cast<std::size_t>(nextEvent++)].weight : noWeight;
-        double correction = 0.0;
-        for (int axis = 0; axis < axes; ++axis)
-        {
-            const auto a = static_cast<std::size_t>(axis);
-            wave[a] += firstSlope[a] - cumulativeWeight[a];
-            correction += removed[a] * (wave[a] - waveSum[a] / length);
-            cumulativeWeight[a] += contactWeight[a];
-        }
-        at(age) = static_cast<float>(at(age) - correction);
-    }
-    // The observer should retain the incoming wave's velocity trend rather
-    // than count the imposed displacement constraint as an impact.
-    loop.derivativeCrossesContact = true;
-}
-
-float AcustraEngine::alignedRepluckIncrement(const StringLoop& fresh,
-    const StringLoop& previous, int age) noexcept
-{
-    const float sourceAge = static_cast<float>(age)
-        * fresh.currentDelay / previous.currentDelay;
-    const int whole = static_cast<int>(sourceAge);
-    const float part = sourceAge - whole;
-    const auto at = [&] (int n)
-    {
-        return fresh.delay[static_cast<std::size_t>(
-            wrapDelayIndex(fresh.writeIndex - 1 - n))];
-    };
-    return at(whole) + part * (at(whole + 1) - at(whole));
+    filters::RepluckCycle cycle(loop.delay, loop.writeIndex, loop.currentDelay);
+    // Ignore the imposed displacement change when observing impact velocity.
+    if (cycle.Condition(position, stopVelocity, engagement))
+        loop.derivativeCrossesContact = true;
 }
 
 std::array<double, 2> AcustraEngine::repluckIncrementWork(
     const StringLoop& fresh, const StringLoop& previous,
     float* alignedIncrements) noexcept
 {
-    const int length = std::clamp(static_cast<int>(math::Ceil(previous.currentDelay)) + 1,
-                                  4, static_cast<int>(previous.delay.size()) - 2);
-    const auto at = [&] (int age)
-    {
-        return previous.delay[static_cast<std::size_t>(
-            wrapDelayIndex(previous.writeIndex - 1 - age))];
-    };
-    double old = at(length - 1);
-    double increment = alignedRepluckIncrement(fresh, previous, length - 1);
-    std::array<double, 2> result {};
-    for (int age = 0; age < length; ++age)
-    {
-        const double current = at(age);
-        const double next = alignedRepluckIncrement(fresh, previous, age);
-        if (alignedIncrements != nullptr)
-            alignedIncrements[age] = static_cast<float>(next);
-        const double slope = next - increment;
-        result[0] += slope * slope;
-        result[1] += (current - old) * slope;
-        old = current;
-        increment = next;
-    }
-    return result;
+    const filters::RepluckCycle release(fresh.delay, fresh.writeIndex, fresh.currentDelay);
+    const filters::RepluckCycle ringing(previous.delay, previous.writeIndex, previous.currentDelay);
+    return ringing.Work(release, alignedIncrements);
 }
 
 void AcustraEngine::mergeRepluckLoop(StringLoop& fresh, StringLoop& previous,
                                      float gain, const float* alignedIncrements) noexcept
 {
-    const int length = std::clamp(static_cast<int>(math::Ceil(previous.currentDelay)) + 1,
-                                  4, static_cast<int>(previous.delay.size()) - 2);
-    for (int age = 0; age < length; ++age)
-        previous.delay[static_cast<std::size_t>(
-            wrapDelayIndex(previous.writeIndex - 1 - age))]
-            += gain * (alignedIncrements != nullptr ? alignedIncrements[age]
-                : alignedRepluckIncrement(fresh, previous, age));
+    const filters::RepluckCycle release(fresh.delay, fresh.writeIndex, fresh.currentDelay);
+    filters::RepluckCycle ringing(previous.delay, previous.writeIndex, previous.currentDelay);
+    ringing.Add(release, gain, alignedIncrements);
     previous.targetDelay = fresh.targetDelay;
     previous.configuredDelay = fresh.configuredDelay;
     // Keep the already travelling field, its ring phase and every stored
