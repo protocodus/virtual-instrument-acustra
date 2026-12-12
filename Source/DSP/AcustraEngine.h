@@ -14,6 +14,7 @@
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
+#include "ProtocodusDSP/Filters/WaveguideContact.h"
 #include "ProtocodusDSP/Filters/WaveguideStorage.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
@@ -864,28 +865,8 @@ private:
         // keeps a landing from moving the string instantaneously. Geometry
         // is frozen at the actual landing, with fractional gather/scatter
         // using one power-normalized spatial basis and its adjoint.
-        struct GestureContact
-        {
-            bool active { false };
-            bool seeded { false };
-            int firstAge { 0 };
-            int secondAge { 0 };
-            std::array<float, 4> spatialWeights { 1.0f, 0.0f, 1.0f, 0.0f };
-            float firstFraction { 0.0f };
-            float secondFraction { 0.0f };
-            float coupling { 0.0f };
-            float memoryGain { 0.0f };
-            float offsetScale { 0.0f };
-            float memory { 0.0f };
-            int withdrawalSamples { 1 };
-            float withdrawalInverseSamples { 1.0f };
-            float withdrawalScale { 1.0f };
-            std::array<float, 2> previousIncoming {};
-
-            void configure(float strength, int relaxationSamples) noexcept;
-            void withdraw(int remainingSamples) noexcept;
-            void scatter(float& first, float& second) noexcept;
-        } gestureContact {};
+        using GestureContact = protocodus::dsp::filters::WaveguideContact;
+        GestureContact gestureContact {};
 
         // Keep per-sample scalar and filter state close to the loop base.
         // The large delay storage retains its size and alignment.
