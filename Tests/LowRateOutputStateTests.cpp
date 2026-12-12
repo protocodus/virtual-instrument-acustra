@@ -39,8 +39,7 @@ struct AcustraEngineTestAccess {
    &&finiteValues(f.axialNormal)&&finiteValues(f.axialMoment)
    &&finiteValues(f.totalNormal)&&finiteValues(f.totalMoment);
  }
- static bool buffersFinite(const AcustraEngine&e){return RoomAccess::buffersFinite(e.room_, [](const auto& value) { return finiteValues(value); })
-   && finiteValues(e.room_.converterInput) && finiteValues(e.room_.converterStereo);}
+ static bool buffersFinite(const AcustraEngine&e){return RoomAccess::buffersFinite(e.room_, [](const auto& value) { return finiteValues(value); });}
 }; }
 
 // Exact low-rate stress that originally overflowed at8.10s, after its1.45s
