@@ -11012,63 +11012,6 @@ void AcustraEngine::setSympatheticStringsEnabled(bool enabled) noexcept
     ++voiceConfigurationGeneration_;
 }
 
-void AcustraEngine::ContactTravel::reset(float directDelay,
-                                         float nutDelay) noexcept
-{
-    history.fill(0.0f);
-    writeIndex = 0;
-    historyLength = historyRemaining = 0;
-    active = false;
-    const std::array<float, 2> delays { directDelay, nutDelay };
-    for (std::size_t i = 0; i < taps.size(); ++i)
-    {
-        auto& tap = taps[i];
-        tap.Reset(delays[i], static_cast<int>(history.size()));
-        historyLength = std::max(historyLength, tap.whole + tap.order + 1);
-    }
-}
-
-std::array<float, 2> AcustraEngine::ContactTravel::process(float source) noexcept
-{
-    if (source != 0.0f)
-    {
-        active = true;
-        historyRemaining = historyLength;
-    }
-    if (!active)
-        return {};
-    history[static_cast<std::size_t>(writeIndex)] = source;
-    std::array<float, 2> result {};
-    for (std::size_t i = 0; i < taps.size(); ++i)
-    {
-        auto& tap = taps[i];
-        const auto at = [&] (int lag)
-        {
-            return static_cast<double>(history[static_cast<std::size_t>(
-                wrapDelayIndex(writeIndex - lag))]);
-        };
-        result[i] = tap.Process(at(tap.whole), at(tap.whole + 1), at(tap.whole + 2));
-    }
-    writeIndex = (writeIndex + 1) % maximumDelaySamples;
-    if (historyRemaining > 0)
-        --historyRemaining;
-    if (historyRemaining == 0)
-    {
-        // No delayed input remains. In this fixed Thiran domain the absolute
-        // feedback coefficient sum is <1, so states below this bound can
-        // never produce another nonzero float sample. Retire without an
-        // audible threshold or changing the held-note waveform.
-        constexpr double silent = 0.25 * std::numeric_limits<float>::denorm_min();
-        bool silentState = true;
-        for (const auto& tap : taps)
-            silentState = silentState && math::Abs(tap.y1) <= silent
-                                      && math::Abs(tap.y2) <= silent;
-        if (silentState)
-            active = false;
-    }
-    return result;
-}
-
 // The key-up's own sound (EngineParameters::releaseNoise). Lifting a key is
 // the hand damping the string, and a hand does not damp a vibrating string
 // silently: skin lands on a string still moving under it, and the friction
