@@ -22,7 +22,7 @@ struct AcustraEngineTestAccess
     static auto room(double rate)
     {
         auto result = std::make_unique<AcustraEngine::RoomAmbience>();
-        result->prepare(rate);
+        result->Prepare(rate);
         return result;
     }
 };
@@ -89,7 +89,7 @@ int main()
                              192000.0, 384000.0 })
     {
         const auto room = acustra::AcustraEngineTestAccess::room(hostRate);
-        const double rate = hostRate / room->decimation;
+        const double rate = hostRate / room->Decimation();
         const double frequency = std::min(8000.0, 0.25 * rate);
         for (std::size_t line = 0; line < referenceLengths.size(); ++line)
         {

@@ -13,6 +13,16 @@ struct AcousticCaptureRoomTestAccess
     static const auto& lengths(const AcousticCaptureRoom& r) { return r.lengths; }
     static const auto& sideState(const AcousticCaptureRoom& r) { return r.sideHighpassState; }
 
+    static bool mode(const MultirateCaptureRoom& r, bool directional, bool conversion)
+    {
+        return r.directional == directional && r.rateConversion == conversion;
+    }
+    static int converterLength(const MultirateCaptureRoom& r) { return r.converterLength; }
+    static const auto& converterCoefficients(const MultirateCaptureRoom& r)
+    {
+        return r.converterCoefficients;
+    }
+
     static void isolateReflection(AcousticCaptureRoom& r, std::size_t tap, float left, float right)
     {
         r.tapLeft.fill(0.0f);
@@ -37,9 +47,10 @@ struct AcousticCaptureRoomTestAccess
     }
 
     template<class Finite>
-    static bool buffersFinite(const AcousticCaptureRoom& r, Finite finite)
+    static bool buffersFinite(const MultirateCaptureRoom& r, Finite finite)
     {
-        return finite(r.lines) && finite(r.early) && finite(r.diffusers);
+        return finite(r.lines) && finite(r.early) && finite(r.diffusers)
+            && finite(r.converterInput) && finite(r.converterStereo);
     }
 };
 

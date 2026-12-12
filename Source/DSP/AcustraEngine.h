@@ -2349,43 +2349,7 @@ private:
     // output a stereo pair, energy-normalised at prepare for approximately
     // stable direct-to-reverberant level across rates. Its absorption keeps
     // the 48 kHz reference decay at DC and 8 kHz (fs/4 below 32 kHz).
-    struct RoomAmbience : protocodus::dsp::reverbs::AcousticCaptureRoom
-    {
-        using AcousticCaptureRoom::directional; // Read by this instrument's activation witnesses.
-        bool rateConversion { false };
-        // Two 64-internal-sample Blackman-windowed sinc filters. The first
-        // rejects aliases before decimation; the second rejects images.
-        // Their combined group delay is removed from every room arrival.
-        static constexpr int converterOrder = 64;
-        static constexpr int maximumDecimation = 12; // through 768 kHz
-        static constexpr int converterCapacity = converterOrder * maximumDecimation + 1;
-        std::array<float, converterCapacity> converterCoefficients {};
-        // The room's input as doubles, written twice, converterLength apart,
-        // so the newest converterLength samples are one run of memory.
-        std::array<double, 2 * converterCapacity> converterInput {};
-        // Each phase's float coefficients, held as doubles (exactly) to
-        // multiply both outputs' doubles.
-        std::array<std::array<double, converterOrder + 1>, maximumDecimation>
-            converterPhases {};
-        // The room's outputs, left and right side by side, as doubles. The
-        // ring is written twice, a ring's length apart, so its newest
-        // converterOrder + 1 pairs are always one run of memory.
-        std::array<std::array<double, 2>, 2 * (converterOrder + 1)> converterStereo {};
-        int converterLength { 1 };
-        int converterInputHead { 0 }, converterOutputHead { 0 };
-        int decimation { 1 };
-        float inverseDecimation { 1.0f };
-        int phase { 0 };
-        float accumulator { 0.0f };
-        float previousLeft { 0.0f };
-        float previousRight { 0.0f };
-        void prepare(double hostRate, bool directionalReflections = false,
-                     bool correctedRateConversion = false) noexcept;
-        void reset() noexcept;
-        // One host sample of the mid signal in (already scaled by the send),
-        // the room's left and right out.
-        void process(float input, float& left, float& right) noexcept;
-    };
+    using RoomAmbience = protocodus::dsp::reverbs::MultirateCaptureRoom;
     RoomAmbience room_ {};
     float roomAmount_ { 0.0f };
     float roomSendFor_ { 0.0f };

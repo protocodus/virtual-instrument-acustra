@@ -23,7 +23,7 @@ struct AcustraEngineTestAccess
     static auto room(double rate)
     {
         auto room = std::make_unique<AcustraEngine::RoomAmbience>();
-        room->prepare(rate);
+        room->Prepare(rate);
         return room;
     }
 };
@@ -89,7 +89,7 @@ int main()
         auto room = acustra::AcustraEngineTestAccess::room(rate);
         for (double hz : { 60.0, 150.0, 1500.0 })
         {
-            room->reset();
+            room->Reset();
             std::complex<double> input {}, output {};
             const int settle = static_cast<int>(0.2 * rate);
             for (int sample = 0; sample < 2 * settle; ++sample)
@@ -114,7 +114,7 @@ int main()
             expect(error < 0.002, "side response moved at " + std::to_string(rate)
                 + " / " + std::to_string(hz));
         }
-        room->reset();
+        room->Reset();
         expect(room->coherentSide(0.0f) == 0.0f && !room->active,
                "reset side filter was not exactly silent");
     }
@@ -123,7 +123,7 @@ int main()
     float left = 0.0f, right = 0.0f, side = 0.0f;
     for (int sample = 0; sample < 4 * 48000; ++sample)
     {
-        room->process(sample == 0 ? 1.0f : 0.0f, left, right);
+        room->Process(sample == 0 ? 1.0f : 0.0f, left, right);
         side = room->coherentSide(0.5f * (left - right));
     }
     expect(!room->active && left == 0.0f && right == 0.0f && side == 0.0f,
