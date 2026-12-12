@@ -3787,7 +3787,7 @@ void AcustraEngine::prepare(double sampleRate, int)
                 &voice.legatoContactTravel, &voice.tailLegatoContactTravel })
             travel->history.prepareSize(active);
         for (auto* arrivals : { &voice.repluckArrivals, &voice.tailRepluckArrivals })
-            for (auto& plane : arrivals->wave) plane.prepareSize(2 * active);
+            arrivals->prepareSize(2 * active);
     }
 #endif
     ++voiceConfigurationGeneration_;
@@ -7841,67 +7841,6 @@ void AcustraEngine::mergeRepluckLoop(StringLoop& fresh, StringLoop& previous,
     // control coefficients without resetting those memories.
     previous.derivativeCrossesContact = true;
     fresh = previous;
-}
-
-void AcustraEngine::RepluckArrivals::clear() noexcept
-{
-    // Only the pending span can hold anything: add() writes inside it and
-    // process() zeroes each slot it reads. Clearing both whole planes was
-    // 128 KB on every note that follows another on its string, and again
-    // when the retained wave retires (cpu-consolidation-2026-11-09.md).
-    for (int offset = 0; offset < remaining; ++offset)
-    {
-        const auto slot = static_cast<std::size_t>((readIndex + offset) % capacity);
-        wave[0][slot] = wave[1][slot] = 0.0f;
-    }
-    readIndex = remaining = 0;
-    overflow = false;
-}
-
-void AcustraEngine::RepluckArrivals::moveTo(RepluckArrivals& retained) noexcept
-{
-    retained.clear();
-    for (int offset = 0; offset < remaining; ++offset)
-    {
-        const auto slot = static_cast<std::size_t>((readIndex + offset) % capacity);
-        for (std::size_t plane = 0; plane < wave.size(); ++plane)
-        {
-            retained.wave[plane][slot] = wave[plane][slot];
-            wave[plane][slot] = 0.0f;
-        }
-    }
-    retained.readIndex = readIndex;
-    retained.remaining = remaining;
-    retained.overflow = overflow;
-    readIndex = remaining = 0;
-    overflow = false;
-}
-
-void AcustraEngine::RepluckArrivals::add(int offset, float normal,
-                                       float parallel) noexcept
-{
-    if (offset >= static_cast<int>(wave[0].size()))
-    {
-        overflow = true;
-        return;
-    }
-    if (normal == 0.0f && parallel == 0.0f)
-        return;
-    const auto slot = static_cast<std::size_t>((readIndex + offset) % capacity);
-    wave[0][slot] += normal;
-    wave[1][slot] += parallel;
-    remaining = std::max(remaining, offset + 1);
-}
-
-std::array<float, 2> AcustraEngine::RepluckArrivals::process() noexcept
-{
-    if (remaining <= 0) return {};
-    const auto slot = static_cast<std::size_t>(readIndex);
-    const std::array<float, 2> result { wave[0][slot], wave[1][slot] };
-    wave[0][slot] = wave[1][slot] = 0.0f;
-    readIndex = (readIndex + 1) % capacity;
-    --remaining;
-    return result;
 }
 
 void AcustraEngine::retainRepluckArrivals(Voice& voice) noexcept
