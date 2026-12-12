@@ -34,6 +34,7 @@
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/LinearAlgebra.h"
 #include "ProtocodusDSP/Math/NoiseCurve.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Math/Simd.h"
 #include "ProtocodusDSP/Pickups/PickBendingProfile.h"
 
@@ -4691,7 +4692,7 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
         std::uint32_t seed = 0x9e3779b9u;
         const auto random = [&seed] ()
         {
-            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+            seed = math::XorShift32(seed);
             return static_cast<float>(seed) * (1.0f / 4294967296.0f);
         };
         const int continuationEnd = std::min(slot + radiationContinuationSlots,
@@ -6198,9 +6199,7 @@ float softPluckGain(float velocity, PickingTechnique technique) noexcept
 
 float xorshiftNoise(std::uint32_t& state) noexcept
 {
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
+    state = math::XorShift32(state);
     state = state == 0 ? 0x6d2b79f5u : state;
     return static_cast<float>(static_cast<std::int32_t>(state))
          / static_cast<float>(std::numeric_limits<std::int32_t>::max());

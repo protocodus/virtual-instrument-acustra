@@ -2,6 +2,7 @@
 
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/Random.h"
 
 #include <algorithm>
 #include <array>
@@ -25,7 +26,7 @@ public:
         float force {}, moment {}, pickup {}, air {}, airSide {};
     };
 
-    void restart() noexcept { seed_ = initialSeed; }
+    void restart() noexcept { events_ = EventStream::FromState(initialSeed); }
     void clear() noexcept { voices_ = {}; active_ = 0; }
     [[nodiscard]] bool active() const noexcept { return active_ != 0; }
 
@@ -60,11 +61,7 @@ public:
         // One event seed per hit; later hits depend on neither block sizes
         // nor which captures are connected. Each voice has its own texture
         // stream. No sample or finite bank of recorded hits is selected.
-        seed_ += 0x9e3779b97f4a7c15ULL;
-        auto event = seed_;
-        event = (event ^ (event >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        event = (event ^ (event >> 27)) * 0x94d049bb133111ebULL;
-        event ^= event >> 31;
+        const auto event = events_.Next();
         voice = {};
         voice.random = event != 0 ? event : initialSeed;
         voice.channel = channel;
@@ -250,7 +247,8 @@ private:
         return static_cast<float>(value) / 8388608.0f - 1.0f;
     }
     static constexpr std::uint64_t initialSeed = 0x6a09e667f3bcc909ULL;
-    std::uint64_t seed_ { initialSeed };
+    using EventStream = protocodus::dsp::math::Random;
+    EventStream events_ = EventStream::FromState(initialSeed);
     std::array<Voice, 12> voices_ {};
     int active_ {};
 };
