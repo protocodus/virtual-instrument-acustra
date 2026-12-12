@@ -10,6 +10,7 @@
 #include "OutputStage.h"
 #include "GuitarNoises.h"
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
+#include "ProtocodusDSP/Filters/AxialWave.h"
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
@@ -1256,9 +1257,8 @@ private:
         // vibration adds, carried there by its longitudinal waves
         // (renderStringAxialForce). The ring holds the longitudinal round
         // trip, at most 519 samples (open low E at 768 kHz).
-        struct StringAxialForce
+        struct StringAxialForce : protocodus::dsp::filters::AxialWave
         {
-            static constexpr int ringSize = 1024;
             struct LoopGeometry
             {
                 std::uint32_t periodBits { 0xffffffffu };
@@ -1275,29 +1275,13 @@ private:
                 float lastOutgoingDenom { -1.0f };
                 float lastReturningDenom { 1.0f };
             };
-            int writeIndex { 0 };
             // The design, for the length, tension, excursion scale and loss
             // it was made at (the rate clears it).
             bool designed { false };
             std::uint32_t lengthBits { 0 }, tensionBits { 0 };
             std::uint32_t scaleBits { 0 }, lossBits { 0 };
-            int stride { 1 }; // spatial quadrature spacing, never a sample-rate reduction
             float outgoingScale { -1.0f };
-            // The force's output band (designStringAxialForce): four lowpass
-            // sections, b0 b1 b2 a1 a2, in transposed direct form II.
-            bool banded { false };
-            std::array<std::array<float, 5>, 4> band {};
-            std::array<std::array<float, 2>, 4> bandState {};
-            float roundTrip { 1.0f };
-            float stretchScale { 0.0f };
             float forceScale { 0.0f };
-            int ringDelay { 1 };
-            float thiran { 0.0f };
-            float lossGain { 0.0f }, lossPole { 0.0f };
-            // The longitudinal ring's state and the force at the saddle, in
-            // newtons.
-            float thiranY1 { 0.0f }, lossY1 { 0.0f };
-            float force { 0.0f };
             bool ringing { false };
             int quietSamples { 0 };
             // The stretch last evaluated and its one-host-sample change.
@@ -1309,7 +1293,6 @@ private:
             int validAge { 0 };
             bool rereference { true };
             std::array<LoopGeometry, 2> loopGeometry {};
-            std::array<float, ringSize> ring {};
             // A new pluck or a cleared line holds a new shape whose stretch
             // the hand set up before the release: count its changes from
             // there, and let what the old one launched ring on.
