@@ -56,9 +56,14 @@ struct AcustraEngineTestAccess
             if (voice.tailLoop.delay.size() != expected
                 || voice.tailParallelLoop.delay.size() != expected) return false;
             for (const auto* travel : { &voice.contactTravel, &voice.tailContactTravel,
-                    &voice.legatoContactTravel, &voice.tailLegatoContactTravel,
-                    &voice.releaseNoiseTravel })
+                    &voice.legatoContactTravel, &voice.tailLegatoContactTravel })
                 if (travel->history.size() != expected) return false;
+            // The queue carries the integer delays. Check the release
+            // taps still clamp to the current rate's active ring size.
+            auto release = voice.releaseNoiseTravel;
+            release.Reset(65536.0f, 65536.0f, engine.activeDelaySamples());
+            for (const auto& tap : release.taps)
+                if (tap.whole != static_cast<int>(expected) - 5) return false;
             for (const auto* arrivals : { &voice.repluckArrivals, &voice.tailRepluckArrivals })
                 for (const auto& plane : arrivals->wave)
                     if (plane.size() != 2 * expected) return false;
