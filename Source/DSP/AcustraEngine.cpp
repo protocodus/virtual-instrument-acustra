@@ -33,6 +33,7 @@
 #include "ProtocodusDSP/Math/CpuFeatures.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/LinearAlgebra.h"
+#include "ProtocodusDSP/Math/NoiseCurve.h"
 #include "ProtocodusDSP/Math/Simd.h"
 #include "ProtocodusDSP/Pickups/PickBendingProfile.h"
 
@@ -6276,48 +6277,9 @@ AcustraEngine::PickingGesture AcustraEngine::nextPickingGesture() noexcept
     constexpr double targetIntervalSeconds = 1.0;
     const double time = static_cast<double>(sampleClock_ - pickingGestureOriginSample_)
         / (sampleRate_ * targetIntervalSeconds);
-    const auto knot = static_cast<std::int64_t>(time);
-    const double phase = time - static_cast<double>(knot);
-    const auto target = [](std::int64_t index, std::uint32_t axis) noexcept
-    {
-        const auto counter = static_cast<std::uint64_t>(index);
-        std::uint32_t value = pickingGestureSeed ^ axis
-            ^ static_cast<std::uint32_t>(counter)
-            ^ (0x9e3779b9u * static_cast<std::uint32_t>(counter >> 32));
-        value ^= value >> 16;
-        value *= 0x7feb352du;
-        value ^= value >> 15;
-        value *= 0x846ca68bu;
-        value ^= value >> 16;
-        return 2.0 * static_cast<double>(value) / 4294967295.0 - 1.0;
-    };
-    const auto posture = [&](std::uint32_t axis) noexcept
-    {
-        const double before = target(knot - 1, axis);
-        const double from = target(knot, axis);
-        const double to = target(knot + 1, axis);
-        const double after = target(knot + 2, axis);
-        // Shape-preserving cubic Hermite interpolation: the harmonic mean
-        // of adjacent secants meets each knot with the same velocity from
-        // either side, stopping only at a direction reversal. It never
-        // overshoots its bounded targets and has finite velocity. The clamp
-        // only protects the final float conversion from rounding at +/-1.
-        const auto tangent = [](double left, double right) noexcept
-        {
-            return left * right > 0.0 ? 2.0 * left * right / (left + right) : 0.0;
-        };
-        const double entry = tangent(from - before, to - from);
-        const double exit = tangent(to - from, after - to);
-        const double square = phase * phase;
-        const double cube = square * phase;
-        return static_cast<float>(std::clamp(
-            (2.0 * cube - 3.0 * square + 1.0) * from
-            + (cube - 2.0 * square + phase) * entry
-            + (-2.0 * cube + 3.0 * square) * to
-            + (cube - square) * exit, -1.0, 1.0));
-    };
-    pickingGesture_.position = posture(0u);
-    pickingGesture_.pressure = posture(0x68e31da4u);
+    const math::NoiseCurve posture(pickingGestureSeed, time);
+    pickingGesture_.position = posture.Sample();
+    pickingGesture_.pressure = posture.Sample(0x68e31da4u);
     // Preserve the calibrated first-contact law and a simultaneous chord's
     // common snapshot. Once established, the hand remains a continuous
     // physical posture through rests; allocator memory is a separate model.
