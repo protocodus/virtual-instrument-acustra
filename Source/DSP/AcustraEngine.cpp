@@ -15,7 +15,6 @@
 #include "StudioCaptureData.h"
 #include "StudioCaptureLoudnessData.h"
 #include "PlayerBodyLoading.h"
-#include "PickBendingProfile.h"
 #include "PluckRelease.h"
 #if !defined(JUKEBOX_SDK)
 #endif
@@ -31,6 +30,7 @@
 #include "ProtocodusDSP/Math/CpuFeatures.h"
 #include "ProtocodusDSP/Math/FastMath.h"
 #include "ProtocodusDSP/Math/Simd.h"
+#include "ProtocodusDSP/Pickups/PickBendingProfile.h"
 
 #include <algorithm>
 #include <cassert>
@@ -2994,7 +2994,7 @@ void AcustraEngine::StringLoop::reset() noexcept
     secondDispersion.Reset();
     for (auto& section : upperDispersion)
         section.Reset();
-    bridgeDerivative.reset();
+    bridgeDerivative.Reset();
     derivativeNeedsPriming = true;
     derivativeCrossesContact = false;
     appliedReleaseGain = 1.0f;
@@ -3040,7 +3040,7 @@ void AcustraEngine::StringLoop::settle() noexcept
     secondDispersion.Reset();
     for (auto& section : upperDispersion)
         section.Reset();
-    bridgeDerivative.reset();
+    bridgeDerivative.Reset();
     // A hand still on the string keeps its contact; what it remembers of
     // the wave goes with the wave.
     gestureContact.memory = 0.0f;
@@ -3121,7 +3121,7 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::StringLoop::bridgeVelocity(
 {
     if (derivativeNeedsPriming)
     {
-        bridgeDerivative.reset(incident);
+        bridgeDerivative.Reset(incident);
         derivativeNeedsPriming = false;
         derivativeCrossesContact = false;
     }
@@ -3129,7 +3129,7 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::StringLoop::bridgeVelocity(
     {
         derivativeCrossesContact = false;
         derivativeCrossesRelease = false;
-        return bridgeDerivative.processAcrossStep(incident, sampleRateRatio);
+        return bridgeDerivative.ProcessAcrossStep(incident, sampleRateRatio);
     }
     else if (derivativeCrossesRelease)
     {
@@ -3139,75 +3139,12 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::StringLoop::bridgeVelocity(
         // it does not move it, so the step is not motion either.
         derivativeCrossesRelease = false;
         derivativeCrossesContact = false;
-        return bridgeDerivative.processAcrossRelease(
+        return bridgeDerivative.ProcessAcrossRelease(
             incident, sampleRateRatio);
     }
-    return bridgeDerivative.process(incident, sampleRateRatio);
+    return bridgeDerivative.Process(incident, sampleRateRatio);
 }
 ACUSTRA_FORCED_INLINE_END
-
-ACUSTRA_FORCED_INLINE_BEGIN
-ACUSTRA_FORCED_INLINE float AcustraEngine::FixedDerivative::process(float input,
-                                              float sampleRateRatio) noexcept
-{
-    history[static_cast<std::size_t>(index)] = input;
-    // sampleRateRatio samples span exactly the 48 kHz reference period, so
-    // this finite difference already has one host-rate-independent scale.
-    const auto rateBits = math::BitsOf(sampleRateRatio);
-    if (!geometryValid || rateBits != geometryRateBits)
-    {
-        const float historyDelay = AcustraEngine::clamp(
-            sampleRateRatio, 0.1f, ACUSTRA_EXTENDED_SAMPLE_RATES ? 16.0f : 8.0f);
-        geometryWhole = static_cast<int>(historyDelay);
-        geometryFraction = historyDelay - static_cast<float>(geometryWhole);
-        geometryRateBits = rateBits;
-        geometryValid = true;
-    }
-    const int whole = geometryWhole;
-    const float fraction = geometryFraction;
-    const auto at = [&] (int samplesAgo)
-    {
-        const unsigned readIndex = (static_cast<unsigned>(index)
-            - static_cast<unsigned>(samplesAgo)) & historyMask;
-        return history[readIndex];
-    };
-    const float first = at(whole);
-    const float delayed = first + fraction * (at(whole + 1) - first);
-    index = static_cast<int>((static_cast<unsigned>(index) + 1) & historyMask);
-    return input - delayed;
-}
-ACUSTRA_FORCED_INLINE_END
-
-float AcustraEngine::FixedDerivative::processAcrossRelease(
-    float input, float sampleRateRatio) noexcept
-{
-    int previous = index - 1;
-    while (previous < 0)
-        previous += static_cast<int>(history.size());
-    const float shift = input - history[static_cast<std::size_t>(previous)];
-    for (auto& value : history)
-        value += shift;
-    return process(input, sampleRateRatio);
-}
-
-float AcustraEngine::FixedDerivative::processAcrossStep(
-    float input, float sampleRateRatio) noexcept
-{
-    int previous = index - 1;
-    while (previous < 0)
-        previous += static_cast<int>(history.size());
-    int earlier = previous - 1;
-    while (earlier < 0)
-        earlier += static_cast<int>(history.size());
-    // Where the wave would have been had nothing stepped: the last two
-    // samples' line carried one sample on.
-    const float extrapolated = 2.0f * history[static_cast<std::size_t>(previous)]
-        - history[static_cast<std::size_t>(earlier)];
-    const float shift = input - extrapolated;
-    for (auto& value : history)
-        value += shift;
-    return process(input, sampleRateRatio);
-}
 
 // The read's tap and Thiran coefficients for a new delay; out of line, so
 // the per-sample read inlines into the loop.
@@ -4221,18 +4158,18 @@ void AcustraEngine::resetSoundState() noexcept
             = voice.releaseStepLevel = 0.0f;
         voice.releaseStepSlip = 0.0f;
     }
-    piezoForceDerivative_.reset();
+    piezoForceDerivative_.Reset();
     lastPiezoWave_ = lastPiezoForce_ = 0.0f;
     lastPiezoImpedanceSum_ = lastPiezoImpedanceMoment_ = 0.0f;
     bridgeLoad_.reset();
     for (auto& derivative : bridgePowerDerivatives_)
-        derivative.reset();
-    bridgeVelocityDerivative_.reset();
-    bridgeRotationDerivative_.reset();
-    bridgeForceDerivative_.reset();
-    bridgeForceMomentDerivative_.reset();
-    bridgeBodyForceDerivative_.reset();
-    bridgeBodyMomentDerivative_.reset();
+        derivative.Reset();
+    bridgeVelocityDerivative_.Reset();
+    bridgeRotationDerivative_.Reset();
+    bridgeForceDerivative_.Reset();
+    bridgeForceMomentDerivative_.Reset();
+    bridgeBodyForceDerivative_.Reset();
+    bridgeBodyMomentDerivative_.Reset();
     lastBridgeVelocity_ = 0.0f;
     lastBridgeReactionForce_ = 0.0f;
     lastBridgeBodyForce_ = 0.0f;
@@ -9434,12 +9371,13 @@ void AcustraEngine::applyPickBendingCompliance(StringLoop& loop, int length,
     const double cornerA = 0.5 * p;
     const double cornerB = 1.0 - 0.5 * p;
     const double scale = -static_cast<double>(height) / (p * (1.0 - p));
-    const pickBending::Profile profile(std::max(static_cast<double>(aperture), 1.0e-9), width);
+    const protocodus::dsp::pickups::PickBendingProfile profile(
+        std::max(static_cast<double>(aperture), 1.0e-9), width);
     const auto increment = [&] (int sample)
     {
         const double phase = static_cast<float>(sample - 1) / static_cast<float>(length)
             - 0.5f * position;
-        return scale * (profile.corner(phase - cornerA) - profile.corner(phase - cornerB));
+        return scale * (profile.Corner(phase - cornerA) - profile.Corner(phase - cornerB));
     };
     // At fixed hand force the static saddle reaction is unchanged,
     // while bending rounds the released displacement near the contact.
@@ -11634,14 +11572,14 @@ void AcustraEngine::setBridgeCouplingEnabled(bool enabled) noexcept
     ++voiceConfigurationGeneration_;
     bridgeLoad_.reset();
     for (auto& derivative : bridgePowerDerivatives_)
-        derivative.reset();
-    bridgeVelocityDerivative_.reset();
-    bridgeRotationDerivative_.reset();
-    bridgeForceDerivative_.reset();
-    bridgeForceMomentDerivative_.reset();
-    bridgeBodyForceDerivative_.reset();
-    bridgeBodyMomentDerivative_.reset();
-    piezoForceDerivative_.reset();
+        derivative.Reset();
+    bridgeVelocityDerivative_.Reset();
+    bridgeRotationDerivative_.Reset();
+    bridgeForceDerivative_.Reset();
+    bridgeForceMomentDerivative_.Reset();
+    bridgeBodyForceDerivative_.Reset();
+    bridgeBodyMomentDerivative_.Reset();
+    piezoForceDerivative_.Reset();
     lastBridgeVelocity_ = 0.0f;
     lastBridgeReactionForce_ = 0.0f;
     lastPiezoWave_ = lastPiezoForce_ = 0.0f;
@@ -11670,8 +11608,8 @@ void AcustraEngine::setPortObserversEnabled(bool enabled) noexcept
     // A history that stopped is stale; restart the observers from rest, as
     // reset() does, rather than differencing across the gap.
     for (auto& derivative : bridgePowerDerivatives_)
-        derivative.reset();
-    bridgeForceMomentDerivative_.reset();
+        derivative.Reset();
+    bridgeForceMomentDerivative_.Reset();
     lastBridgePower_ = 0.0f;
     lastBridgeBodyPower_ = 0.0f;
 }
@@ -15237,19 +15175,19 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
             && (math::Abs(reactionWave) + math::Abs(bridgeDisplacement)
                 > 1.0e-12f))
         {
-            bridgeVelocityDerivative_.reset(bridgeDisplacement);
-            bridgeRotationDerivative_.reset(bridgeRotation);
-            bridgeForceDerivative_.reset(reactionWave);
-            piezoForceDerivative_.reset(piezoWave);
-            bridgeForceMomentDerivative_.reset(reactionMoment);
-            bridgeBodyForceDerivative_.reset(bodyForceWave);
-            bridgeBodyMomentDerivative_.reset(bodyMomentWave);
+            bridgeVelocityDerivative_.Reset(bridgeDisplacement);
+            bridgeRotationDerivative_.Reset(bridgeRotation);
+            bridgeForceDerivative_.Reset(reactionWave);
+            piezoForceDerivative_.Reset(piezoWave);
+            bridgeForceMomentDerivative_.Reset(reactionMoment);
+            bridgeBodyForceDerivative_.Reset(bodyForceWave);
+            bridgeBodyMomentDerivative_.Reset(bodyMomentWave);
             for (int string = 0; string < stringCount; ++string)
             {
                 auto& voice = voices_[static_cast<std::size_t>(string)];
-                voice.loops[0].bridgeDerivative.reset(
+                voice.loops[0].bridgeDerivative.Reset(
                     verticalIncident[static_cast<std::size_t>(string)]);
-                voice.loops[1].bridgeDerivative.reset(
+                voice.loops[1].bridgeDerivative.Reset(
                     horizontalIncident[static_cast<std::size_t>(string)]);
             }
             bridgeDerivativesNeedPriming_ = false;
@@ -15266,10 +15204,10 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         const auto motion = [&] (FixedDerivative& derivative, float wave)
         {
             return crossingRelease
-                ? derivative.processAcrossRelease(wave, sampleRateRatio)
+                ? derivative.ProcessAcrossRelease(wave, sampleRateRatio)
                 : crossingConfigure
-                ? derivative.processAcrossStep(wave, sampleRateRatio)
-                : derivative.process(wave, sampleRateRatio);
+                ? derivative.ProcessAcrossStep(wave, sampleRateRatio)
+                : derivative.Process(wave, sampleRateRatio);
         };
         lastBridgeVelocity_ = motion(
             bridgeVelocityDerivative_, bridgeDisplacement);
@@ -15303,7 +15241,7 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
             };
             std::array<float, 6> portRates {};
             for (std::size_t index = 0; index < portWaves.size(); ++index)
-                portRates[index] = bridgePowerDerivatives_[index].process(
+                portRates[index] = bridgePowerDerivatives_[index].Process(
                     portWaves[index], sampleRateRatio);
             lastBridgePower_ = portRates[0] * portRates[2]
                              + portRates[1] * portRates[3];

@@ -73,13 +73,13 @@ struct AcustraEngineTestAccess
         const float expected = 0.125f * ratio;
         for (int n = 0; n < 96; ++n)
         {
-            const float result = derivative.process(0.125f * n, ratio);
+            const float result = derivative.Process(0.125f * n, ratio);
             if (n > 32 && std::abs(result - expected) > 2.0e-6f)
                 return false;
         }
         // A body/configuration step must preserve the preceding slope,
         // including the >8-sample reference history at 705.6/768 kHz.
-        const float stepped = derivative.processAcrossStep(0.125f * 96 + 9.0f, ratio);
+        const float stepped = derivative.ProcessAcrossStep(0.125f * 96 + 9.0f, ratio);
         return std::abs(stepped - expected) < 2.0e-6f;
     }
 
