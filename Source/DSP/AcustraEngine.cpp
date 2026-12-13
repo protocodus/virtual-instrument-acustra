@@ -11529,7 +11529,6 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
     // The last two sections follow the construction: the dip at its air
     // mode and the dip at its mid-band peak (MicrophoneBalanceData.h), each
     // flat when its frequency is not known.
-    constexpr double doublePi = 3.141592653589793238462643383279502884;
     for (int index = 0; index < sections; ++index)
     {
         const auto slot = static_cast<std::size_t>(index);
@@ -11537,7 +11536,7 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
         const float centreHz = following == 0 ? airModeHz : following == 1 ? midPeakHz : 1.0f;
         if (following >= 0 && centreHz == 0.0f)
         {
-            coefficients[slot] = { 1.0, 0.0, 0.0, 0.0, 0.0 };
+            coefficients[slot] = filters::kFlatContour;
             continue;
         }
         const auto section = following == 0
@@ -11550,90 +11549,21 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
                                               detail::originalMidPeakDipQ }
             : detail::balancedOriginalCaptureSection(
                   detail::captureVoicingSections[slot]);
-        const auto kind = section.kind;
-        // Guard RBJ pole design below Nyquist (0.45 * sampleRate). Acustra's
-        // existing capture-voicing sections reach at most 1400 Hz (below
-        // 0.45 * 8000 = 3600 Hz), so no section is altered at any supported
-        // host rate; this prevents sign inversions if higher bands are added.
-        const double frequency = std::min(static_cast<double>(section.frequencyHz),
-                                          0.45 * sampleRate);
-        const double gainDb = section.gainDb;
-        const double q = section.q;
-        const double amplitude = math::Pow(10.0, gainDb / 40.0);
-        const double omega = 2.0 * doublePi * frequency / sampleRate;
-        const double cosine = math::Cos(omega);
-        const double alpha = math::Sin(omega) / (2.0 * q);
-        if (kind == detail::CaptureVoicingKind::Peak)
-        {
-            const double a0 = 1.0 + alpha / amplitude;
-            coefficients[slot] = {
-                (1.0 + alpha * amplitude) / a0,
-                -2.0 * cosine / a0,
-                (1.0 - alpha * amplitude) / a0,
-                -2.0 * cosine / a0,
-                (1.0 - alpha / amplitude) / a0
-            };
-        }
-        else
-        {
-            const bool low = kind == detail::CaptureVoicingKind::LowShelf;
-            const double direction = low ? 1.0 : -1.0;
-            const double slope = 2.0 * math::Sqrt(amplitude) * alpha;
-            const double sum = amplitude + 1.0;
-            const double difference = amplitude - 1.0;
-            const double a0 = sum + direction * difference * cosine + slope;
-            coefficients[slot] = {
-                amplitude * (sum - direction * difference * cosine + slope) / a0,
-                2.0 * amplitude * (direction * difference - sum * cosine) / a0,
-                amplitude * (sum - direction * difference * cosine - slope) / a0,
-                -2.0 * (direction * difference + sum * cosine) / a0,
-                (sum + direction * difference * cosine - slope) / a0
-            };
-        }
+        const auto shape = section.kind == detail::CaptureVoicingKind::Peak ? filters::Shape::Peak
+            : section.kind == detail::CaptureVoicingKind::LowShelf ? filters::Shape::LowShelf
+            : filters::Shape::HighShelf;
+        const double amplitude = math::Pow(10.0, static_cast<double>(section.gainDb) / 40.0);
+        coefficients[slot] = filters::DesignContour(shape, section.frequencyHz, section.q,
+                                                     amplitude, sampleRate);
     }
-    // A section made flat while its state still holds a past response
-    // keeps rendering, as it always did, until a later configure.
-    activeCount = 0;
-    for (int index = 0; index < sections; ++index)
-    {
-        const auto slot = static_cast<std::size_t>(index);
-        const bool flat = coefficients[slot] == std::array<double, 5> { 1.0, 0.0, 0.0, 0.0, 0.0 }
-            && stateLeft[slot] == std::array<double, 2> {}
-            && stateRight[slot] == std::array<double, 2> {};
-        if (!flat)
-            active[static_cast<std::size_t>(activeCount++)] = static_cast<std::uint8_t>(index);
-    }
+    UpdateActiveSections();
 }
 
 void AcustraEngine::BodyBank::CaptureFilter::render(BodyOutput& output) noexcept
 {
     if (!enabled)
         return;
-    using Double2 = math::Double2;
-    for (int index = 0; index < activeCount; ++index)
-    {
-        const auto slot = static_cast<std::size_t>(active[static_cast<std::size_t>(index)]);
-        const auto& c = coefficients[slot];
-        const Double2 input = Double2::Of(static_cast<double>(output.left),
-                                          static_cast<double>(output.right));
-        filters::BiquadPair section;
-        section.b0 = Double2::Splat(c[0]);
-        section.b1 = Double2::Splat(c[1]);
-        section.b2 = Double2::Splat(c[2]);
-        section.a1 = Double2::Splat(c[3]);
-        section.a2 = Double2::Splat(c[4]);
-        section.z1 = Double2::Of(stateLeft[slot][0], stateRight[slot][0]);
-        section.z2 = Double2::Of(stateLeft[slot][1], stateRight[slot][1]);
-        const Double2 result = section.Process(input);
-        const Double2 first = math::FlushTiny(section.z1, 1.0e-30);
-        const Double2 second = math::FlushTiny(section.z2, 1.0e-30);
-        stateLeft[slot][0] = first[0];
-        stateRight[slot][0] = first[1];
-        stateLeft[slot][1] = second[0];
-        stateRight[slot][1] = second[1];
-        output.left = static_cast<float>(result[0]);
-        output.right = static_cast<float>(result[1]);
-    }
+    Process(output.left, output.right);
     output.left *= gain;
     output.right *= gain;
 }
@@ -11662,26 +11592,7 @@ AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float mom
     output.right = signal.right;
     captureFilter.render(output);
     if (force == 0.0f && moment == 0.0f && output.left == 0.0f && output.right == 0.0f)
-    {
-        bool quiet = IsQuiet();
-        if (quiet && captureFilter.enabled)
-        {
-            for (int i = 0; i < captureFilter.activeCount; ++i)
-            {
-                const auto slot = static_cast<std::size_t>(
-                    captureFilter.active[static_cast<std::size_t>(i)]);
-                if (captureFilter.stateLeft[slot][0] != 0.0
-                    || captureFilter.stateLeft[slot][1] != 0.0
-                    || captureFilter.stateRight[slot][0] != 0.0
-                    || captureFilter.stateRight[slot][1] != 0.0)
-                {
-                    quiet = false;
-                    break;
-                }
-            }
-        }
-        silent = quiet;
-    }
+        silent = IsQuiet() && (!captureFilter.enabled || captureFilter.IsQuiet());
     // The mono microphone's sum is the right channel's: configureBody gives
     // them the same residues.
     output.upper = output.right;
