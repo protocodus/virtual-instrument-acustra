@@ -10,6 +10,7 @@
 #include "OutputStage.h"
 #include "GuitarNoises.h"
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
+#include "ProtocodusDSP/Circuits/PiezoSaddle.h"
 #include "ProtocodusDSP/Filters/AxialStretch.h"
 #include "ProtocodusDSP/Filters/AxialWave.h"
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
@@ -674,11 +675,9 @@ private:
     };
     // The saddle filter at the host rate: matched
     // poles and least-squares zeros (renderPiezo).
-    struct PiezoSaddleFilter
-    {
-        std::array<float, 5> b {};
-        float a1 { 0.0f }, a2 { 0.0f };
-    };
+    using PiezoSaddleFilter = protocodus::dsp::circuits::PiezoSaddle::Direct;
+    static_assert(outputLatency == PiezoSaddleFilter::latencySamples
+        + protocodus::dsp::circuits::PiezoPreamp::latencySamples);
     static PiezoSaddleFilter designPiezoSaddle(double sampleRate,
                                                double stringImpedanceSum) noexcept;
     void preparePiezoSaddleBank(double sampleRate) noexcept;
@@ -1962,7 +1961,7 @@ private:
     std::array<PiezoSaddleFilter, 2 * piezoSaddleIntervals + 1> piezoSaddleBank_ {};
     float piezoSaddleStandardLoad_ { 0.0f }, piezoSaddleMaximumLoad_ { 0.0f };
     float piezoSaddleLoad_ { -1.0f };
-    std::array<float, 5> piezoSaddleInput_ {};
+    std::array<float, PiezoSaddleFilter::taps> piezoSaddleInput_ {};
     std::array<float, 2> piezoSaddleOutput_ {};
     protocodus::dsp::circuits::PiezoPreamp piezoPreamp_ {};
     double piezoOutputScale_ { 0.0 };

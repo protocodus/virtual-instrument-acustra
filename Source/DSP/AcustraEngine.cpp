@@ -11052,125 +11052,10 @@ AcustraEngine::PiezoSaddleFilter
 AcustraEngine::designPiezoSaddle(double sampleRate, double impedance) noexcept
 {
     using D = PiezoDesign;
-    const double omega0 = 2.0 * piDouble * D::elementHz;
-    const double stiffness = D::saddleMass * omega0 * omega0;
-    const double loss = D::elementLoss * stiffness / omega0;
-    const double g = D::bridgeConductance;
-    // H(s) = (n2 s^2 + n1 s + n0) / (d2 s^2 + d1 s + d0)
-    const double n2 = loss * g * D::saddleMass;
-    const double n1 = loss * (1.0 + g * impedance) + stiffness * g * D::saddleMass;
-    const double n0 = stiffness * (1.0 + g * impedance);
-    const double d2 = n2 + D::saddleMass;
-    const double d1 = n1 + impedance;
-    const double d0 = n0;
-    const double period = 1.0 / sampleRate;
-    double a1 = 0.0, a2 = 0.0;
-    if (sampleRate >= 16000.0)
-    {
-        const double radius = math::Exp(-0.5 * d1 / d2 * period);
-        const double damped = 0.5 * math::Sqrt(std::max(0.0, 4.0 * d2 * d0 - d1 * d1)) / d2;
-        a1 = -2.0 * radius * math::Cos(damped * period);
-        a2 = radius * radius;
-    }
-    const int taps = sampleRate >= 88200.0 ? 5 : 4;
-    const int freeTaps = taps - 1;
-    const double dc = 1.0 + a1 + a2;
-    const double bottom = 20.0;
-    const double top = std::min(20000.0, 0.45 * sampleRate);
-    const double logSpan = math::Log(top / bottom);
-    std::array<double, 16> normal {};
-    std::array<double, 4> right {};
-    constexpr int points = 256;
-    for (int point = 0; point < points; ++point)
-    {
-        const double frequency = bottom * math::Exp(logSpan * point / (points - 1));
-        const double omega = 2.0 * piDouble * frequency;
-        const double numRe = n0 - n2 * omega * omega, numIm = n1 * omega;
-        const double denRe = d0 - d2 * omega * omega, denIm = d1 * omega;
-        const double denNorm = denRe * denRe + denIm * denIm;
-        const double hRe = (numRe * denRe + numIm * denIm) / denNorm;
-        const double hIm = (numIm * denRe - numRe * denIm) / denNorm;
-        std::array<double, 5> zRe {}, zIm {};
-        for (int k = 0; k < taps; ++k)
-        {
-            zRe[static_cast<std::size_t>(k)] = math::Cos(k * omega * period);
-            zIm[static_cast<std::size_t>(k)] = -math::Sin(k * omega * period);
-        }
-        const double aRe = 1.0 + a1 * zRe[1] + a2 * zRe[2];
-        const double aIm = a1 * zIm[1] + a2 * zIm[2];
-        const double targetRe0 = hRe * aRe - hIm * aIm;
-        const double targetIm0 = hRe * aIm + hIm * aRe;
-        const double hMagnitude = math::Sqrt(hRe * hRe + hIm * hIm);
-        const double weight = 1.0 / (hMagnitude * (aRe * aRe + aIm * aIm));
-        const auto last = static_cast<std::size_t>(freeTaps);
-        // b_last = dc - sum of the others: the freeTaps taps multiply
-        // z^-k - z^-last, and dc z^-last moves to the target.
-        const double targetRe = targetRe0 - dc * zRe[last];
-        const double targetIm = targetIm0 - dc * zIm[last];
-        for (int j = 0; j < freeTaps; ++j)
-        {
-            const auto uj = static_cast<std::size_t>(j);
-            const double pjRe = zRe[uj] - zRe[last], pjIm = zIm[uj] - zIm[last];
-            right[uj] += weight * (pjRe * targetRe + pjIm * targetIm);
-            for (int l = 0; l < freeTaps; ++l)
-            {
-                const auto ul = static_cast<std::size_t>(l);
-                const double plRe = zRe[ul] - zRe[last], plIm = zIm[ul] - zIm[last];
-                normal[uj * 4 + ul] += weight * (pjRe * plRe + pjIm * plIm);
-            }
-        }
-    }
-    // Cholesky, in place: normal = L L^T.
-    for (int j = 0; j < freeTaps; ++j)
-    {
-        const auto uj = static_cast<std::size_t>(j);
-        double diagonal = normal[uj * 4 + uj];
-        for (int k = 0; k < j; ++k)
-            diagonal -= normal[uj * 4 + static_cast<std::size_t>(k)]
-                * normal[uj * 4 + static_cast<std::size_t>(k)];
-        diagonal = math::Sqrt(std::max(diagonal, 1.0e-300));
-        normal[uj * 4 + uj] = diagonal;
-        for (int i = j + 1; i < freeTaps; ++i)
-        {
-            const auto ui = static_cast<std::size_t>(i);
-            double value = normal[ui * 4 + uj];
-            for (int k = 0; k < j; ++k)
-                value -= normal[ui * 4 + static_cast<std::size_t>(k)]
-                    * normal[uj * 4 + static_cast<std::size_t>(k)];
-            normal[ui * 4 + uj] = value / diagonal;
-        }
-    }
-    std::array<double, 4> solution {};
-    for (int i = 0; i < freeTaps; ++i)
-    {
-        const auto ui = static_cast<std::size_t>(i);
-        double value = right[ui];
-        for (int k = 0; k < i; ++k)
-            value -= normal[ui * 4 + static_cast<std::size_t>(k)]
-                * solution[static_cast<std::size_t>(k)];
-        solution[ui] = value / normal[ui * 4 + ui];
-    }
-    for (int i = freeTaps - 1; i >= 0; --i)
-    {
-        const auto ui = static_cast<std::size_t>(i);
-        double value = solution[ui];
-        for (int k = i + 1; k < freeTaps; ++k)
-            value -= normal[static_cast<std::size_t>(k) * 4 + ui]
-                * solution[static_cast<std::size_t>(k)];
-        solution[ui] = value / normal[ui * 4 + ui];
-    }
-    PiezoSaddleFilter filter;
-    double sum = 0.0;
-    for (int k = 0; k < freeTaps; ++k)
-    {
-        filter.b[static_cast<std::size_t>(k)]
-            = static_cast<float>(solution[static_cast<std::size_t>(k)]);
-        sum += solution[static_cast<std::size_t>(k)];
-    }
-    filter.b[static_cast<std::size_t>(freeTaps)] = static_cast<float>(dc - sum);
-    filter.a1 = static_cast<float>(a1);
-    filter.a2 = static_cast<float>(a2);
-    return filter;
+    constexpr protocodus::dsp::circuits::PiezoSaddle saddle {
+        D::saddleMass, D::elementHz, D::elementLoss, D::bridgeConductance
+    };
+    return saddle.DesignDirect(sampleRate, impedance);
 }
 
 void AcustraEngine::preparePiezoSaddleBank(double sampleRate) noexcept
@@ -11234,10 +11119,7 @@ void AcustraEngine::updatePiezoSaddleLoad(float impedance) noexcept
     const float mix = clamp(coordinate - static_cast<float>(lower), 0.0f, 1.0f);
     const auto& a = piezoSaddleBank_[static_cast<std::size_t>(lower)];
     const auto& b = piezoSaddleBank_[static_cast<std::size_t>(lower + 1)];
-    for (std::size_t tap = 0; tap < piezoSaddle_.b.size(); ++tap)
-        piezoSaddle_.b[tap] = a.b[tap] + mix * (b.b[tap] - a.b[tap]);
-    piezoSaddle_.a1 = a.a1 + mix * (b.a1 - a.a1);
-    piezoSaddle_.a2 = a.a2 + mix * (b.a2 - a.a2);
+    piezoSaddle_.Interpolate(a, b, mix);
     // Second-order Schur stability is a convex region in (a1,a2), and the
     // unit-DC numerator constraint is linear too. Interpolating these stable
     // designs preserves both (within float rounding). The direct-form input
