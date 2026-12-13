@@ -123,7 +123,8 @@ double independentlyLoadedQ(double f, double q)
         * (700.*700. / (f*f + 700.*700.));
     const double forearm = .002 * f*f / (f*f + 300.*300.)
         * (1800.*1800. / (f*f + 1800.*1800.));
-    return 1.0 / (1.0/q + torso + forearm);
+    const double contact = 1.0 + 1.5 / (1.0 + std::pow(400.0 / f, 4));
+    return 1.0 / (1.0/q + contact * (torso + forearm));
 }
 
 // Numerically integrate the unit-input continuous state equation over one

@@ -3917,7 +3917,7 @@ void AcustraEngine::locateMidBand(BodyConfiguration& configuration, double sampl
     if (!(peakHz > 0.0) || !(depthDb >= detail::originalMidHoleMinimumDepthDb))
         return;
     configuration.midPeakHz = static_cast<float>(peakHz);
-    configuration.midHoleHz = static_cast<float>(holeHz);
+    configuration.midHoleHz = holeHz;
 }
 
 void AcustraEngine::configureBridge(bool keepModalState) noexcept

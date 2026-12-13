@@ -17,6 +17,12 @@ namespace acustra::detail
 // while configuring a body or building the bridge observer, never per sample.
 inline float playerLoadedBodyQ(float frequency, float q, bool enabled) noexcept
 {
-    return protocodus::dsp::modal::PlayerLoadedQ(frequency, q, enabled);
+    // Broaden the plate resonances progressively above the low body
+    // modes. A common contact loss keeps bridge and radiation poles
+    // paired. These are voicing parameters, not tissue measurements.
+    const float ratio = frequency / 400.0f;
+    const float power = ratio * ratio * ratio * ratio;
+    const float participation = 1.0f + 1.5f * (power / (1.0f + power));
+    return protocodus::dsp::modal::PlayerLoadedQ(frequency, q, enabled, participation);
 }
 } // namespace acustra::detail

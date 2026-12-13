@@ -419,8 +419,8 @@ void testMidBandPairFollowsTheConstruction()
             }
             for (double hz = hole / 1.3348 * step; hz < hole; hz *= step)
                 tallest = std::max(tallest, magnitude(configuration, hz));
-            // The stored float centres round the walk's points by about 6e-8,
-            // which moves the magnitude there by under 3e-6.
+            // The filter takes a float peak. Keep the diagnostic hole at
+            // walk precision, as rounding can move a deep null appreciably.
             expect(holeMagnitude <= deepest * (1.0 + 1.0e-5),
                    "a deeper mid-band hole was passed over on " + cell);
             expect(peakMagnitude >= tallest * (1.0 - 1.0e-5),

@@ -927,7 +927,7 @@ private:
         // fourth below it, which the capture filter dips; 0 when none
         // qualifies (MicrophoneBalanceData.h).
         float midPeakHz { 0.0f };
-        float midHoleHz { 0.0f };
+        double midHoleHz { 0.0 }; // Preserve the measured centre of deep cancellation nulls.
     };
 
     // Local-contact transport. Each tap is a fixed lossless
