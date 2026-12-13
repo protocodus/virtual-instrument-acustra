@@ -19,6 +19,7 @@
 #include "ProtocodusDSP/Filters/WaveguideStorage.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Modal/ForceMomentBank.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
 #include <array>
@@ -991,13 +992,7 @@ private:
     // BodyBank holds the states and renders every mode (BodyBank::render).
     // The mono microphone's residues are the right channel's, so the upper
     // bout needs none of its own.
-    struct BodyMode
-    {
-        float poleReal {}, poleImaginary {};
-        float leftReal {}, leftImaginary {}, rightReal {}, rightImaginary {};
-        float leftMomentReal {}, leftMomentImaginary {};
-        float rightMomentReal {}, rightMomentImaginary {};
-    };
+    using BodyMode = protocodus::dsp::modal::ForceMomentMode;
 
     // Immutable construction coefficients, prepared for all saved Shape/Wood
     // values at setup. Sounding states belong exclusively to BodyBank.
@@ -1587,15 +1582,10 @@ private:
         float upper { 0.0f };
     };
 
-    // The body bank as renderBody runs it: each BodyMode field as its own
-    // array, so four modes advance as one vector operation where the
-    // compiler has vector extensions (the Rack toolchain emits no vectors of
-    // its own). bodyModes_ stays the configured record; load() copies its
-    // coefficients here. The states live here only.
-    struct BodyBank
+    // The calibrated microphone contour follows the shared resonators.
+    // Each fading bank keeps its own capture history.
+    struct BodyBank : protocodus::dsp::modal::ForceMomentBank<bodyModeCount>
     {
-        // A capture correction acts on the summed microphone pressure, not
-        // on the physical modes. Each fading bank keeps its own history.
         struct CaptureFilter
         {
             // The fitted contour's six sections, then the dip at the
@@ -1630,51 +1620,18 @@ private:
             void render(BodyOutput& output) noexcept;
         };
 
-        static constexpr int lanes = 4;
-        static constexpr int capacity = (bodyModeCount + lanes - 1) / lanes * lanes;
-        using Lanes = std::array<float, capacity>;
-        Lanes real {}, imaginary {}, momentReal {}, momentImaginary {};
-        Lanes poleReal {}, poleImaginary {};
-        Lanes leftReal {}, leftImaginary {}, rightReal {}, rightImaginary {};
-        Lanes leftMomentReal {}, leftMomentImaginary {};
-        Lanes rightMomentReal {}, rightMomentImaginary {};
-        int count { 0 };
-        // The first `ordered` modes are a bank's own; the rest are the steel
-        // blend's parallel parts, starting on a group of four. render sums
-        // them alike.
-        int ordered { 0 };
-        int soundingOrdered { 0 };
-        int soundingCount { 0 };
+        CaptureFilter captureFilter {};
         bool silent { true };
         enum SimdIsa : std::uint8_t { baselineIsa, avx2Isa, avx2FmaIsa };
         static SimdIsa detectSimdIsa() noexcept;
         SimdIsa simdIsa { detectSimdIsa() };
-        // Samples since the states' last flush (render).
-        static constexpr int flushPeriod = 16;
-        int flushPhase { 0 };
-        static constexpr int groups = capacity / lanes;
-        // How render takes a group of four modes: sounding, resting (advances
-        // states without summing residues), or unheard across every Shape/Wood
-        // at this sample rate (left at rest).
-        enum GroupKind : std::uint8_t { soundingGroup, restingGroup, unheardGroup };
-        std::array<GroupKind, groups> groupKind {};
-        std::array<std::uint8_t, groups> runEnd {};
-        CaptureFilter captureFilter {};
 
-        // Whether a mode has residues: one without adds exactly zero.
-        static bool heard(const BodyMode& mode) noexcept
-        {
-            return mode.leftReal != 0.0f || mode.leftImaginary != 0.0f
-                || mode.rightReal != 0.0f || mode.rightImaginary != 0.0f
-                || mode.leftMomentReal != 0.0f || mode.leftMomentImaginary != 0.0f
-                || mode.rightMomentReal != 0.0f || mode.rightMomentImaginary != 0.0f;
-        }
-
-        // The first modeCount modes' coefficients, their states kept. Slots
-        // past the bank are zero.
         void load(const std::array<BodyMode, bodyModeCount>& modes,
                   int modeCount, int orderedCount,
-                  const std::array<bool, groups>& heardGroups) noexcept;
+                  const std::array<bool, groups>& heardGroups) noexcept
+        {
+            Load(modes, modeCount, orderedCount, heardGroups);
+        }
         void load(const std::array<BodyMode, bodyModeCount>& modes,
                   int modeCount, int orderedCount) noexcept
         {
@@ -1684,27 +1641,12 @@ private:
         }
         void reset() noexcept
         {
-            real.fill(0.0f);
-            imaginary.fill(0.0f);
-            momentReal.fill(0.0f);
-            momentImaginary.fill(0.0f);
+            Clear();
             captureFilter.reset();
-            flushPhase = 0;
             silent = true;
         }
-        // Every mode's two-pole state advanced by the force and moment and
-        // summed into the left and right residues, then a flush of tiny
-        // states. The sums gather in four lanes, every fourth mode in each,
-        // added across lanes once per sample.
+
         BodyOutput render(float force, float moment) noexcept;
-        ACUSTRA_ALWAYS_INLINE BodyOutput renderModes4(float force, float moment,
-                                                      bool flushing) noexcept;
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
-        ACUSTRA_ALWAYS_INLINE BodyOutput renderModes8(float force, float moment,
-                                                      bool flushing) noexcept;
-        BodyOutput renderModesAvx2(float force, float moment, bool flushing) noexcept;
-        BodyOutput renderModesAvx2Fma(float force, float moment, bool flushing) noexcept;
-#endif
     };
 
     static EngineParameters sanitise(const EngineParameters&) noexcept;
