@@ -601,9 +601,9 @@ void cellTableIsAPureCache()
             if (std::memcmp(&out[0], &out[2], 2 * sizeof(float)) != 0)
                 ++mismatches;
             const auto& table = Access::cellTable(reading, 0, 0);
-            if (table.filled > 0 && table.periodBits == previousKey)
+            if (table.Filled() > 0 && table.PeriodBits() == previousKey)
                 ++heldKeys;
-            previousKey = table.periodBits;
+            previousKey = table.PeriodBits();
         }
         std::cout << "cell table at " << hostRate << " Hz: " << heldKeys << " of " << count
                   << " samples read the low string's table\n";
