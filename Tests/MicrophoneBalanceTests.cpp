@@ -40,6 +40,14 @@ struct AcustraEngineTestAccess
     }
     static bool samePhysicalBody(const AcustraEngine& a, const AcustraEngine& b)
     {
+        for (std::size_t i = 0; i < a.bridgeLoad_.modes.size(); ++i)
+        {
+            const auto& lhs = a.bridgeLoad_.modes[i];
+            const auto& rhs = b.bridgeLoad_.modes[i];
+            if (lhs.residueHeave != rhs.residueHeave || lhs.residueCross != rhs.residueCross
+                || lhs.residueRock != rhs.residueRock)
+                return false;
+        }
         const auto& x = a.bodyBank_;
         const auto& y = b.bodyBank_;
         return x.count == y.count && x.ordered == y.ordered
@@ -49,10 +57,7 @@ struct AcustraEngineTestAccess
             && x.leftMomentReal == y.leftMomentReal
             && x.leftMomentImaginary == y.leftMomentImaginary
             && x.rightMomentReal == y.rightMomentReal
-            && x.rightMomentImaginary == y.rightMomentImaginary
-            && a.bridgeLoad_.residueHeave == b.bridgeLoad_.residueHeave
-            && a.bridgeLoad_.residueCross == b.bridgeLoad_.residueCross
-            && a.bridgeLoad_.residueRock == b.bridgeLoad_.residueRock;
+            && x.rightMomentImaginary == y.rightMomentImaginary;
     }
 };
 }

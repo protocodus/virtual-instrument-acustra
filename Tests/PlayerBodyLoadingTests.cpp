@@ -300,14 +300,14 @@ void testActualBridgePassivity()
                 for (int active = 0; active < bridge.activeModeCount; ++active)
                 {
                     const auto i = bridge.activeModes[std::size_t(active)];
-                    const auto& m = bridge.heaveModes[i];
+                    const auto& m = bridge.modes[i];
                     const double immediate = -m.numerator2/(1+m.denominator2);
                     const auto mode = immediate
                         + (m.numerator1*z + m.numerator2*z*z)
                             /(1.+m.denominator1*z+m.denominator2*z*z);
-                    response[0] += double(bridge.residueHeave[i])*mode;
-                    response[1] += double(bridge.residueCross[i])*mode;
-                    response[2] += double(bridge.residueRock[i])*mode;
+                    response[0] += m.residueHeave*mode;
+                    response[1] += m.residueCross*mode;
+                    response[2] += m.residueRock*mode;
                 }
                 const double tolerance = 1e-9;
                 expect(response[0].real() >= -tolerance

@@ -479,21 +479,16 @@ math::Complex radiationDigitalPole(float frequency, float q, float rate) noexcep
              static_cast<double>(static_cast<float>(pole.Imag())) };
 }
 
-struct MobilityPrototype { double omega, damping; };
-
 // The radiation fit's f is the damped oscillation frequency and Q sets its
 // exponential decay. They are not the natural frequency and Q of a spring-
 // mass oscillator. Inverse-bilinear mapping of its actual digital pole
 // supplies a positive-real velocity/force prototype with exactly that pole:
 // a=2fs(p-1)/(p+1), Y=R*s/(s^2-2Re(a)*s+|a|^2). Since |p|<1, Re(a)<0;
 // PSD residue matrices remain passive, with zero mobility at DC and Nyquist.
-MobilityPrototype radiationMobilityPrototype(float frequency, float q,
-                                              float rate) noexcept
+modal::MobilityPrototype radiationMobilityPrototype(float frequency, float q, float rate) noexcept
 {
     frequency = std::clamp(frequency, 45.0f, 0.46f * rate);
-    const math::Complex pole = radiationDigitalPole(frequency, q, rate);
-    const auto analog = 2.0 * rate * (pole - 1.0) / (pole + 1.0);
-    return { math::Abs(analog), -analog.Real() };
+    return modal::MobilityPrototype::FromPole(radiationDigitalPole(frequency, q, rate), rate);
 }
 
 // One radiation mode's engine pole: the anchor transform, the Shape morph's
@@ -2920,193 +2915,6 @@ void AcustraEngine::StringLoop::applyGestureContact() noexcept
     gestureContact.Apply(delay, writeIndex);
 }
 
-double AcustraEngine::BridgeMode::processPast(double input) noexcept
-{
-    const double output = numerator1 * input + numerator2 * input1
-                        - denominator1 * output1
-                        - denominator2 * output2;
-    input1 = input;
-    output2 = output1;
-    output1 = output;
-    return output;
-}
-
-void AcustraEngine::BridgeLoad::reset() noexcept
-{
-    pastHeave = 0.0f;
-    pastRock = 0.0f;
-    displacement = 0.0f;
-    rotation = 0.0f;
-    mainIntegratedForce = 0.0f;
-    mainIntegratedMoment = 0.0f;
-    bodyIntegratedForce = 0.0f;
-    bodyIntegratedMoment = 0.0f;
-    silent = true;
-    for (auto& mode : heaveModes)
-        mode.reset();
-    for (auto& mode : rockModes)
-        mode.reset();
-}
-
-void AcustraEngine::BridgeLoad::advanceModes(float bodyForce,
-                                             float bodyMoment) noexcept
-{
-    if (silent && bodyForce == 0.0f && bodyMoment == 0.0f)
-    {
-        pastHeave = 0.0f;
-        pastRock = 0.0f;
-        return;
-    }
-    silent = false;
-    double nextPastHeave = 0.0;
-    double nextPastRock = 0.0;
-#if defined(__clang__) || defined(__GNUC__)
-    typedef double Vector __attribute__((vector_size(16), aligned(8), may_alias));
-    const Vector input = { static_cast<double>(bodyForce),
-                           static_cast<double>(bodyMoment) };
-#endif
-    for (int active = 0; active < activeModeCount; ++active)
-    {
-        const std::size_t index = activeModes[static_cast<std::size_t>(active)];
-        double heaveState, rockState;
-        // Pack this mode's heave and rock with their shared denominator and
-        // numerator coefficients and independent histories. Preserve each
-        // lane's arithmetic and the serial residue sums below.
-#if defined(__clang__) || defined(__GNUC__)
-        if (rocking[index])
-        {
-            auto& h = heaveModes[index];
-            auto& r = rockModes[index];
-            const Vector i1 = { h.input1, r.input1 };
-            const Vector o1 = { h.output1, r.output1 };
-            const Vector o2 = { h.output2, r.output2 };
-            const Vector output = h.numerator1 * input + h.numerator2 * i1
-                                - h.denominator1 * o1 - h.denominator2 * o2;
-            h.input1 = input[0];
-            r.input1 = input[1];
-            h.output2 = o1[0];
-            r.output2 = o1[1];
-            h.output1 = output[0];
-            r.output1 = output[1];
-            heaveState = output[0];
-            rockState = output[1];
-        }
-        else
-        {
-            heaveState = heaveModes[index].processPast(bodyForce);
-            rockState = 0.0;
-        }
-#else
-        heaveState = heaveModes[index].processPast(bodyForce);
-        rockState = rocking[index] ? rockModes[index].processPast(bodyMoment) : 0.0;
-#endif
-        nextPastHeave += residueHeave[index] * heaveState;
-        if (!rocking[index])
-            continue;
-        nextPastHeave += residueCross[index] * rockState;
-        nextPastRock += residueCross[index] * heaveState
-                      + residueRock[index] * rockState;
-    }
-    pastHeave = math::IsFinite(nextPastHeave)
-        ? static_cast<float>(nextPastHeave) : 0.0f;
-    pastRock = math::IsFinite(nextPastRock)
-        ? static_cast<float>(nextPastRock) : 0.0f;
-}
-
-void AcustraEngine::BridgeLoad::process(const BridgeDrive& drive,
-                                        BridgeLoad& fading,
-                                        float weight) noexcept
-{
-    // One junction with the two mode sets' mobilities mixed: modal
-    // mobilities add as positive-real sums, so each share is passive. The
-    // junction's own state is this load's.
-    const float keep = 1.0f - weight;
-    const float heave = immediateHeave, cross = immediateCross,
-                rock = immediateRock, pastH = pastHeave, pastR = pastRock;
-    immediateHeave = weight * heave + keep * fading.immediateHeave;
-    immediateCross = weight * cross + keep * fading.immediateCross;
-    immediateRock = weight * rock + keep * fading.immediateRock;
-    pastHeave = weight * pastH + keep * fading.pastHeave;
-    pastRock = weight * pastR + keep * fading.pastRock;
-    process(drive);
-    // process advanced this load's modes on the body force; advance the
-    // fading ones on the same, and restore this load's own immediates.
-    immediateHeave = heave;
-    immediateCross = cross;
-    immediateRock = rock;
-    fading.advanceModes(bodyIntegratedForce, bodyIntegratedMoment);
-}
-
-void AcustraEngine::BridgeLoad::process(const BridgeDrive& drive) noexcept
-{
-    // The saddle is approximated by heave and normalized rock. The archive's
-    // accelerometers sit behind the saddle rather than at the hammer points;
-    // treating the two-end responses as collocated is a spatial assumption
-    // (Method.pdf 2b, Fig. 3; GenerateMeasuredBridge.py). Here theta is the
-    // legacy name for linear r=a*physical_angle, not an angle in radians.
-    // A string at lever arm u ends on x_u = x + u*theta and
-    // pushes F_u = Z(2a_u - x_u) there, so the strings contribute the force
-    // sum and its first moment. Solving
-    //     [x; theta] = Y (b - G [x; theta]),  G = the strings' moments,
-    // is one 2x2 per sample and stays algebraic-loop-free because Y here is
-    // only the immediate part of the modal bank. Nothing else holds the
-    // saddle: the string behind it ends on the same bridge
-    // (bridgePortMobility), and the body takes the whole string force.
-    const float g00 = drive.impedance0;
-    const float g01 = drive.impedance1;
-    const float g11 = drive.impedance2;
-    const float b0 = drive.incidentHeave;
-    const float b1 = drive.incidentRock;
-    if (silent && pastHeave == 0.0f && pastRock == 0.0f
-        && b0 == 0.0f && b1 == 0.0f
-        && math::IsFinite(g00) && math::IsFinite(g01) && math::IsFinite(g11))
-    {
-        displacement = 0.0f;
-        rotation = 0.0f;
-        mainIntegratedForce = 0.0f;
-        mainIntegratedMoment = 0.0f;
-        bodyIntegratedForce = 0.0f;
-        bodyIntegratedMoment = 0.0f;
-        return;
-    }
-
-    // (I + Y G) [x; theta] = Y b + past
-    const float m00 = 1.0f + immediateHeave * g00 + immediateCross * g01;
-    const float m01 = immediateHeave * g01 + immediateCross * g11;
-    const float m10 = immediateCross * g00 + immediateRock * g01;
-    const float m11 = 1.0f + immediateCross * g01 + immediateRock * g11;
-    const float r0 = immediateHeave * b0 + immediateCross * b1 + pastHeave;
-    const float r1 = immediateCross * b0 + immediateRock * b1 + pastRock;
-    const float determinant = m00 * m11 - m01 * m10;
-    if (!(math::Abs(determinant) > 1.0e-12f) || !math::IsFinite(b0)
-        || !math::IsFinite(b1))
-    {
-        reset();
-        return;
-    }
-
-    const float nextDisplacement = (r0 * m11 - r1 * m01) / determinant;
-    const float nextRotation = (r1 * m00 - r0 * m10) / determinant;
-    if (!math::IsFinite(nextDisplacement) || !math::IsFinite(nextRotation))
-    {
-        reset();
-        return;
-    }
-    displacement = nextDisplacement;
-    rotation = nextRotation;
-
-    // The strings' force on the saddle, in both coordinates: all of it
-    // drives the body.
-    const float bodyForce = b0 - g00 * displacement - g01 * rotation;
-    const float bodyMoment = b1 - g01 * displacement - g11 * rotation;
-
-    advanceModes(bodyForce, bodyMoment);
-    mainIntegratedForce = bodyForce;
-    mainIntegratedMoment = bodyMoment;
-    bodyIntegratedForce = bodyForce;
-    bodyIntegratedMoment = bodyMoment;
-}
-
 void AcustraEngine::prepare(double sampleRate, int)
 {
     suspended_ = false;
@@ -3301,7 +3109,7 @@ void AcustraEngine::resetSoundState() noexcept
     piezoForceDerivative_.Reset();
     lastPiezoWave_ = lastPiezoForce_ = 0.0f;
     lastPiezoImpedanceSum_ = lastPiezoImpedanceMoment_ = 0.0f;
-    bridgeLoad_.reset();
+    bridgeLoad_.Reset();
     for (auto& derivative : bridgePowerDerivatives_)
         derivative.Reset();
     bridgeVelocityDerivative_.Reset();
@@ -4351,9 +4159,6 @@ void AcustraEngine::locateMidBand(BodyConfiguration& configuration, double sampl
 void AcustraEngine::configureBridge(bool keepModalState) noexcept
 {
     ++voiceConfigurationGeneration_;
-    bridgeLoad_.immediateHeave = 0.0f;
-    bridgeLoad_.immediateCross = 0.0f;
-    bridgeLoad_.immediateRock = 0.0f;
     const float rate = static_cast<float>(sampleRate_);
     // Each mode's residue matrix multiplies the continuous mobility
     // s/(s^2 + 2 damping s + omega^2), which is shared by both coordinates.
@@ -4364,67 +4169,27 @@ void AcustraEngine::configureBridge(bool keepModalState) noexcept
                                 float heave, float cross, float rock,
                                 bool sharedPole = false)
     {
-        auto& heaveMode = bridgeLoad_.heaveModes[index];
-        auto& rockMode = bridgeLoad_.rockModes[index];
-        bridgeLoad_.residueHeave[index] = 0.0f;
-        bridgeLoad_.residueCross[index] = 0.0f;
-        bridgeLoad_.residueRock[index] = 0.0f;
-        bridgeLoad_.rocking[index] = false;
-        // The plate conductance floor is broadband: it is kept at every
-        // rate, from its 48 kHz design (below), rather than dropped with the
-        // modes above 0.45 fs, which took it away below a 13 kHz host.
+        auto& mode = bridgeLoad_.modes[index];
         const bool plateFloor = index == static_cast<std::size_t>(bridgeModeCount);
-        const bool active = (heave > 0.0f || rock > 0.0f)
-                          && (plateFloor || frequency < (sharedPole ? 0.46f : 0.45f) * rate);
-        if (!active)
+        if (!(heave > 0.0f || rock > 0.0f)
+            || (!plateFloor && !(frequency < (sharedPole ? 0.46f : 0.45f) * rate)))
         {
-            for (auto* mode : { &heaveMode, &rockMode })
-            {
-                mode->denominator1 = mode->denominator2 = 0.0;
-                mode->numerator1 = mode->numerator2 = 0.0;
-                mode->reset();
-            }
+            mode = modal::BridgeMode {};
             return;
         }
-        const double rateD = sampleRate_;
-        const double bilinearD = 2.0 * rateD;
-        // Each mode is prewarped at the host rate to keep its centre. The
-        // over-damped floor has no centre to keep: its plateau was fitted as
-        // 48 kHz renders it, so it keeps its 48 kHz analog prototype at every
-        // rate (prewarped at the host rate its plateau moved +0.2-0.5 dB at
-        // 96 kHz, 5-7% faster decay above 1 kHz).
-        const double prewarpRate = plateFloor ? 48000.0 : rateD;
-        const double naturalOmega = 2.0 * prewarpRate * math::Tan(
-            static_cast<double>(pi) * frequency / prewarpRate);
-        const auto prototype = sharedPole ? radiationMobilityPrototype(frequency, q, rate)
-            : MobilityPrototype { naturalOmega, naturalOmega / (2.0 * q) };
-        const double omega = prototype.omega, damping = prototype.damping;
-        const double denominator0 = bilinearD * bilinearD
-            + 2.0 * damping * bilinearD + omega * omega;
-        const double denominator1 = (-2.0 * bilinearD * bilinearD
-            + 2.0 * omega * omega) / denominator0;
-        const double denominator2 = (bilinearD * bilinearD
-            - 2.0 * damping * bilinearD + omega * omega) / denominator0;
-        const float immediate = static_cast<float>(bilinearD / denominator0);
-        for (auto* mode : { &heaveMode, &rockMode })
+        // A shared mode follows its radiation twin. The broadband floor
+        // keeps the analog prototype fitted at 48 kHz at every host rate.
+        if (sharedPole)
         {
-            mode->denominator1 = denominator1;
-            mode->denominator2 = denominator2;
-            mode->numerator1 = -static_cast<double>(immediate) * denominator1;
-            mode->numerator2 = -static_cast<double>(immediate)
-                * (1.0 + denominator2);
-            // The same bank retuned (Shape, Wood) keeps ringing as it was;
-            // the new coefficients carry the state on from here.
-            if (!keepModalState)
-                mode->reset();
+            mode.Set(radiationMobilityPrototype(frequency, q, rate), sampleRate_, heave, cross, rock);
         }
-        bridgeLoad_.residueHeave[index] = heave;
-        bridgeLoad_.residueCross[index] = cross;
-        bridgeLoad_.residueRock[index] = rock;
-        bridgeLoad_.rocking[index] = rock > 0.0f || cross != 0.0f;
-        bridgeLoad_.immediateHeave += heave * immediate;
-        bridgeLoad_.immediateCross += cross * immediate;
-        bridgeLoad_.immediateRock += rock * immediate;
+        else
+        {
+            const double prewarpRate = plateFloor ? 48000.0 : sampleRate_;
+            const double omega = 2.0 * prewarpRate * math::Tan(
+                static_cast<double>(pi) * frequency / prewarpRate);
+            mode.Set({ omega, omega / (2.0 * q) }, sampleRate_, heave, cross, rock);
+        }
     };
 
     // The bridge belongs to the same body as the radiation, so Shape moves
@@ -4472,32 +4237,9 @@ void AcustraEngine::configureBridge(bool keepModalState) noexcept
     const float plateResidue = plate.weight * scale;
     configure(static_cast<std::size_t>(bridgeModeCount), plate.frequency,
               plate.q, plateResidue, 0.0f, plateResidue);
-    if (!keepModalState)
-    {
-        bridgeLoad_.pastHeave = 0.0f;
-        bridgeLoad_.pastRock = 0.0f;
-        bridgeLoad_.silent = true;
-    }
-    // A slot whose sections and residues are all zero returns +-0 and adds
-    // +-0 to sums that start at +0, so leaving it out changes no bit.
+    bridgeLoad_.UpdateModes(keepModalState);
     configuredBridgeShape_ = parameters_.shape;
     configuredBridgeMaterial_ = parameters_.bodyMaterial;
-    bridgeLoad_.activeModeCount = 0;
-    for (std::size_t index = 0; index < bridgeLoad_.heaveModes.size(); ++index)
-    {
-        const auto zero = [] (const BridgeMode& mode)
-        {
-            return mode.denominator1 == 0.0 && mode.denominator2 == 0.0
-                && mode.numerator1 == 0.0 && mode.numerator2 == 0.0;
-        };
-        if (zero(bridgeLoad_.heaveModes[index]) && zero(bridgeLoad_.rockModes[index])
-            && bridgeLoad_.residueHeave[index] == 0.0f
-            && bridgeLoad_.residueCross[index] == 0.0f
-            && bridgeLoad_.residueRock[index] == 0.0f)
-            continue;
-        bridgeLoad_.activeModes[static_cast<std::size_t>(
-            bridgeLoad_.activeModeCount++)] = static_cast<std::uint8_t>(index);
-    }
 }
 
 // The rebuild a construction change asked for while the bridge was still
@@ -10101,7 +9843,7 @@ void AcustraEngine::setBridgeCouplingEnabled(bool enabled) noexcept
         return;
     bridgeCouplingEnabled_ = enabled;
     ++voiceConfigurationGeneration_;
-    bridgeLoad_.reset();
+    bridgeLoad_.Reset();
     for (auto& derivative : bridgePowerDerivatives_)
         derivative.Reset();
     bridgeVelocityDerivative_.Reset();
@@ -12311,14 +12053,14 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         {
             if (bridgeLoadFade_ < 1.0f)
             {
-                bridgeLoad_.process(drive, fadingBridgeLoad_, bridgeLoadFade_);
+                bridgeLoad_.Process(drive, fadingBridgeLoad_, bridgeLoadFade_);
                 bridgeLoadFade_ = std::min(1.0f,
                     bridgeLoadFade_ + bridgeLoadFadeStep_);
                 if (bridgeLoadFade_ >= 1.0f && bridgeUpdatePending_)
                     applyPendingBridge(true);
             }
             else
-                bridgeLoad_.process(drive);
+                bridgeLoad_.Process(drive);
             bridgeDisplacement = bridgeLoad_.displacement;
             bridgeRotation = bridgeLoad_.rotation;
             reactionWave = bridgeLoad_.mainIntegratedForce;

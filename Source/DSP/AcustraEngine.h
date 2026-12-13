@@ -21,6 +21,7 @@
 #include "ProtocodusDSP/Filters/WaveguideStorage.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Modal/BridgeMobility.h"
 #include "ProtocodusDSP/Modal/ForceMomentBank.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
@@ -894,95 +895,11 @@ private:
         void applyGestureContact() noexcept;
     };
 
-    // Double precision: a direct-form section's coefficients sit within
-    // theta^2 of 2 and 1, and at 384 kHz a float held the bridge's air-mode
-    // group's pole angles to only about 5%, which turned the heave's H1 by
-    // 90 degrees against the rock.
-    struct BridgeMode
-    {
-        double denominator1 { 0.0 };
-        double denominator2 { 0.0 };
-        double numerator1 { 0.0 };
-        double numerator2 { 0.0 };
-        double input1 { 0.0 };
-        double output1 { 0.0 };
-        double output2 { 0.0 };
-
-        double processPast(double input) noexcept;
-        void reset() noexcept
-        {
-            input1 = output1 = output2 = 0.0;
-        }
-    };
-
-    // What the six strings present to the saddle, in the two coordinates the
-    // archive measures: sum over strings of Z*2a and of u*Z*2a, and of Z, u*Z
-    // and u^2*Z. u is saddleLeverArm(string). The short segment from the
-    // saddle crown to the bridge pin presents nothing: both its ends are on
-    // the bridge (bridgePortMobility).
-    struct BridgeDrive
-    {
-        float incidentHeave { 0.0f };
-        float incidentRock { 0.0f };
-        float impedance0 { 0.0f };
-        float impedance1 { 0.0f };
-        float impedance2 { 0.0f };
-    };
-
-    struct BridgeLoad
-    {
-        // The legacy names rotation/moment use normalized coordinates:
-        // r = (x_treble - x_bass)/2 = a*theta and its conjugate load M/a,
-        // where a is the assumed impact half-spacing. Rotation is therefore
-        // a displacement, not radians; a height h transforms a horizontal
-        // string port by h/a on both force and motion, not by h alone.
-        // One slot past the measured modes carries the plate
-        // conductance floor described in FittedPhysicalData.h. Every mode is
-        // one pole pair carrying the residue matrix [[heave, cross],
-        // [cross, rock]] of MeasuredBridgeData.h, so it needs two states:
-        // one driven by the net force and one by the moment. A mode with no
-        // rocking residue leaves its second state alone.
-        std::array<BridgeMode, bridgeModeCount + 1> heaveModes {};
-        std::array<BridgeMode, bridgeModeCount + 1> rockModes {};
-        std::array<float, bridgeModeCount + 1> residueHeave {};
-        std::array<float, bridgeModeCount + 1> residueCross {};
-        std::array<float, bridgeModeCount + 1> residueRock {};
-        std::array<bool, bridgeModeCount + 1> rocking {};
-        // The slots process() runs, in index order: configureBridge drops
-        // the ones whose section and residues are all zero (the padding past
-        // a bank and modes above 0.45 fs), which add exactly zero.
-        std::array<std::uint8_t, bridgeModeCount + 1> activeModes = [] {
-            std::array<std::uint8_t, bridgeModeCount + 1> all {};
-            for (std::size_t index = 0; index < all.size(); ++index)
-                all[index] = static_cast<std::uint8_t>(index);
-            return all;
-        }();
-        int activeModeCount { bridgeModeCount + 1 };
-        float immediateHeave { 0.0f };
-        float immediateCross { 0.0f };
-        float immediateRock { 0.0f };
-        float pastHeave { 0.0f };
-        float pastRock { 0.0f };
-        float displacement { 0.0f };
-        float rotation { 0.0f };
-        float mainIntegratedForce { 0.0f };
-        float mainIntegratedMoment { 0.0f };
-        float bodyIntegratedForce { 0.0f };
-        float bodyIntegratedMoment { 0.0f };
-        bool silent { true };
-
-        void reset() noexcept;
-        void process(const BridgeDrive& drive) noexcept;
-        // The same, with the mobility crossfading from `fading`'s modes to
-        // this load's: weight is this load's share of the immediate and past
-        // mobility, 1 - weight fading's. Both mode sets are driven by the
-        // same body force.
-        void process(const BridgeDrive& drive, BridgeLoad& fading,
-                     float weight) noexcept;
-        // Advance the modes by one sample of body force and moment, leaving
-        // their past mobility response in pastHeave and pastRock.
-        void advanceModes(float bodyForce, float bodyMoment) noexcept;
-    };
+    // The saddle uses heave and normalized rock, both in displacement
+    // units. Each string at lever arm u presents force and u times force.
+    // The last mode carries the broadband plate conductance floor.
+    using BridgeDrive = protocodus::dsp::modal::BridgeDrive;
+    using BridgeLoad = protocodus::dsp::modal::BridgeMobility<bridgeModeCount + 1>;
 
     // One radiation mode's coefficients, as configureBody places them:
     // BodyBank holds the states and renders every mode (BodyBank::render).
