@@ -166,10 +166,14 @@ struct AcustraEngineTestAccess
             const auto& old = oldLoops[static_cast<std::size_t>(plane)];
             const auto& loop = actualVoice.loops[static_cast<std::size_t>(plane)];
             result.wavePreserved &= loop.delay == old.delay && loop.writeIndex == old.writeIndex
-                && loop.bendingLossY1 == old.bendingLossY1 && loop.bendingLossY2 == old.bendingLossY2
-                && loop.bendingLossX1 == old.bendingLossX1 && loop.bendingLossX2 == old.bendingLossX2
-                && loop.constantLossX1 == old.constantLossX1 && loop.constantLossX2 == old.constantLossX2
-                && loop.constantLossY1 == old.constantLossY1 && loop.constantLossY2 == old.constantLossY2
+                && loop.bendingLossState.u1 == old.bendingLossState.u1
+                && loop.bendingLossState.u2 == old.bendingLossState.u2
+                && loop.bendingLossState.previousInput == old.bendingLossState.previousInput
+                && loop.bendingLossState.previousDifference == old.bendingLossState.previousDifference
+                && loop.constantLossState.previousInput == old.constantLossState.previousInput
+                && loop.constantLossState.previousDifference == old.constantLossState.previousDifference
+                && loop.constantLossState.u1 == old.constantLossState.u1
+                && loop.constantLossState.u2 == old.constantLossState.u2
                 && loop.dispersion.x1 == old.dispersion.x1 && loop.dispersion.x2 == old.dispersion.x2
                 && loop.dispersion.y1 == old.dispersion.y1 && loop.dispersion.y2 == old.dispersion.y2;
         }

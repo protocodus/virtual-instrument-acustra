@@ -208,8 +208,8 @@ struct AcustraEngineTestAccess
                 };
                 if (loop.allpassY1 != 0.0 || loop.allpassY2 != 0.0
                     || loop.lossFilter.state != 0.0 || loop.broadLossFilter.state != 0.0
-                    || loop.bendingLossY1 != 0.0 || loop.bendingLossY2 != 0.0
-                    || loop.constantLossY1 != 0.0 || loop.constantLossY2 != 0.0
+                    || loop.bendingLossState.u1 != 0.0 || loop.bendingLossState.u2 != 0.0
+                    || loop.constantLossState.u1 != 0.0 || loop.constantLossState.u2 != 0.0
                     || !atRest(loop.dispersion) || !atRest(loop.secondDispersion)
                     || !atRest(loop.upperDispersion[0]) || !atRest(loop.upperDispersion[1])
                     || loop.gestureContact.memory != 0.0f)

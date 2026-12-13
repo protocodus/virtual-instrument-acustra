@@ -62,8 +62,14 @@ struct AcustraEngineTestAccess
             {
                 result.insert(result.end(), loop->delay.begin(), loop->delay.end());
                 result.insert(result.end(), { double(loop->writeIndex), loop->allpassY1, loop->allpassY2,
-                    loop->bendingLossX1, loop->bendingLossX2, loop->bendingLossY1, loop->bendingLossY2,
-                    loop->constantLossX1, loop->constantLossX2, loop->constantLossY1, loop->constantLossY2,
+                    loop->bendingLossState.previousInput,
+                    loop->bendingLossState.previousDifference,
+                    loop->bendingLossState.u1,
+                    loop->bendingLossState.u2,
+                    loop->constantLossState.previousInput,
+                    loop->constantLossState.previousDifference,
+                    loop->constantLossState.u1,
+                    loop->constantLossState.u2,
                     loop->broadLossFilter.state, loop->broadLossFilter.previousInput,
                     loop->lossFilter.state, loop->lossFilter.previousInput,
                     loop->dispersion.x1, loop->dispersion.x2, loop->dispersion.y1, loop->dispersion.y2,

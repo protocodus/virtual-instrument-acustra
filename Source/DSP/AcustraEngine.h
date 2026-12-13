@@ -15,6 +15,7 @@
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Filters/StereoContour.h"
+#include "ProtocodusDSP/Filters/StringLoss.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
 #include "ProtocodusDSP/Filters/WaveguideContact.h"
 #include "ProtocodusDSP/Filters/WaveguideStorage.h"
@@ -770,10 +771,7 @@ private:
         float bendingLossGain { 1.0f };
         float bendingLossA1 { 0.0f };
         float bendingLossA2 { 0.0f };
-        double bendingLossX1 { 0.0f };
-        double bendingLossX2 { 0.0f };
-        double bendingLossY1 { 0.0f };
-        double bendingLossY2 { 0.0f };
+        protocodus::dsp::filters::UnitDcState bendingLossState {};
         // Its constant loss angles, dislocation and a wound string's winding
         // friction (constantLossSection in AcustraEngine.cpp), in cascade:
         // (g + n1 z^-1 + n2 z^-2) / (1 + a1 z^-1 + a2 z^-2), unit gain at
@@ -786,10 +784,7 @@ private:
         float constantLossA2 { 0.0f };
         float constantLossN1 { 0.0f };
         float constantLossN2 { 0.0f };
-        double constantLossX1 { 0.0f };
-        double constantLossX2 { 0.0f };
-        double constantLossY1 { 0.0f };
-        double constantLossY2 { 0.0f };
+        protocodus::dsp::filters::UnitDcState constantLossState {};
         // A discrete refret/retune changes intrinsic sections over the same
         // one-roundtrip physical transition as its feedback loss. Histories
         // stay intact; target revisions retain a finite completion deadline.
