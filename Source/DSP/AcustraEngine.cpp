@@ -1,5 +1,4 @@
 #include "AcustraEngine.h"
-#include "GaussianApertureData.h"
 #include "MeasuredBodyData.h"
 #if defined(ACUSTRA_MEASURED_BRIDGE_DATA_HEADER)
 #include ACUSTRA_MEASURED_BRIDGE_DATA_HEADER
@@ -38,6 +37,7 @@
 #include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Math/Simd.h"
 #include "ProtocodusDSP/Modal/StringBody.h"
+#include "ProtocodusDSP/Pickups/GaussianAperture.h"
 #include "ProtocodusDSP/Pickups/PickBendingProfile.h"
 
 #include <algorithm>
@@ -90,28 +90,11 @@ namespace
 // The constants are the same double values std::numbers gives.
 namespace math = protocodus::dsp::math;
 namespace filters = protocodus::dsp::filters;
+namespace pickups = protocodus::dsp::pickups;
 namespace modal = protocodus::dsp::modal;
 namespace control = protocodus::dsp::control;
 constexpr double piDouble = math::kPi;
 constexpr double sqrt2Double = math::kSqrt2;
-
-// Cubic Hermite lookup into the tabulated Gaussian aperture corner kernel
-// q(z) = phi(|z|) - |z|*Phi(-|z|); q(10) < 7.48e-25, below float precision.
-double gaussianUnitCorner(double z) noexcept
-{
-    if (z >= 10.0)
-        return 0.0;
-    const double scaled = z * 64.0;
-    const int index = static_cast<int>(scaled);
-    const double t = scaled - index;
-    const auto& a = gaussianAperture::cornerTable[index];
-    const auto& b = gaussianAperture::cornerTable[index + 1];
-    const double da = a[1] / 64.0;
-    const double db = b[1] / 64.0;
-    const double difference = b[0] - a[0];
-    return a[0] + t * (da + t * (3.0 * difference - 2.0 * da - db
-        + t * (-2.0 * difference + da + db)));
-}
 
 template <typename T>
 class ConstSpan
@@ -6506,26 +6489,8 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
                 voice.referencePickDelay[static_cast<std::size_t>(polarisation)]));
             continue;
         }
-        const auto triangleAt = [localPosition] (double phase)
-        {
-            return phase < localPosition
-                ? phase / localPosition
-                : (1.0 - phase) / (1.0 - localPosition);
-        };
-        // Continuous periodic Gaussian contact profile, sigma=aperture:
-        // the same variance as the former [1,4,6,4,1]/16 spatial atoms.
-        // This is a numerical profile candidate, not a measured finger shape.
-        const double sigma = aperture;
-        const double gaussianPi = math::Acos(-1.0);
-        const double cornerScale = 1.0
-            / (static_cast<double>(localPosition) * (1.0 - localPosition));
-        const double epsilon = std::numeric_limits<double>::epsilon();
-        const bool uniformToPrecision = math::Exp(
-            -2.0 * gaussianPi * gaussianPi * sigma * sigma)
-            * cornerScale / 6.0 <= epsilon;
-        // The reset delay is already the exact endpoint-subtracted uniform
-        // wave. Avoid evaluating the same constant at every sample.
-        if (uniformToPrecision)
+        const pickups::GaussianPluck pluck(localPosition, aperture);
+        if (pluck.Uniform())
             continue;
         if (!(unslipPole > 0.0) && pick && slipPole > 0.0)
         {
@@ -6535,123 +6500,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             pickReferenceSlopeEnergy += bendRest(0.0);
             continue;
         }
-        // q(z)=sigma*phi(|z|/sigma)-|z|*Phi(-|z|/sigma), q''=G-delta.
-        // For R>=1 the four omitted image tails sum to no more than
-        // 4*sigma*(1+sigma)*phi(R)*cornerScale. This R bounds that by epsilon.
-        const double radius = sigma * math::Sqrt(-2.0 * math::Log(
-            epsilon / (4.0 * sigma * (1.0 + sigma) * cornerScale)));
-        const double inverseSigma = 1.0 / sigma;
-        const auto periodicCorner = [&] (double phase)
-        {
-            double sum = 0.0;
-            const int first = static_cast<int>(math::Ceil(phase - radius));
-            const int last = static_cast<int>(math::Floor(phase + radius));
-            for (int image = first; image <= last; ++image)
-            {
-                const double distance = math::Abs(phase - image);
-                sum += sigma * gaussianUnitCorner(distance * inverseSigma);
-            }
-            return sum;
-        };
-        const auto nearestCorner = [&] (double phase)
-        {
-            // The caller's phase is in (-1,1). With radius < 1/2, at most
-            // the nearest periodic image contributes to the existing sum.
-            const double absolute = math::Abs(phase);
-            const double distance = std::min(absolute, 1.0 - absolute);
-            return distance <= radius
-                ? sigma * gaussianUnitCorner(distance * inverseSigma) : 0.0;
-        };
-        // A light touch at the nth node leaves exactly the modes that have a
-        // node there. Averaging the released shape over its n cyclic shifts is
-        // that projection exactly: every harmonic that is a multiple of n
-        // passes at unit gain and every other one cancels. It needs no filter
-        // and no free constant, and the surviving modes keep precisely the
-        // amplitude the pluck gave them - which is why a harmonic comes out
-        // quieter than the stopped note, as one does on a guitar.
-        const auto initialise = [&] (const auto& cornerAt)
-        {
-            const auto smoothedTriangleAt = [&] (double wrapped)
-            {
-                return static_cast<float>(triangleAt(wrapped) + cornerScale
-                    * (cornerAt(wrapped) - cornerAt(wrapped - localPosition)));
-            };
-            const auto releasedAt = [&] (float phase)
-            {
-                // Ordinary pluck phases already lie in [0,1), so neither
-                // triangle nor kernel requires another floor operation.
-                if (modes <= 1)
-                    return smoothedTriangleAt(phase);
-                float sum = 0.0f;
-                for (int shift = 0; shift < modes; ++shift)
-                {
-                    const float shifted = phase + static_cast<float>(shift)
-                                                  / static_cast<float>(modes);
-                    sum += smoothedTriangleAt(static_cast<double>(shifted)
-                                              - math::Floor(shifted));
-                }
-                return sum / static_cast<float>(modes);
-            };
-            const float endpoint = releasedAt(0.0f);
-            // Subtracting a constant changes only DC. Keep the signed wave:
-            // rectification would introduce corners absent from the contact.
-            const auto fillRange = [&] (auto smoothedTag, int first, int last)
-            {
-                constexpr bool smoothed = decltype(smoothedTag)::value;
-                for (int sample = first; sample < last; ++sample)
-                {
-                    const float phase = static_cast<float>(sample)
-                                      / static_cast<float>(length);
-                    const float released = smoothed ? releasedAt(phase)
-                        : static_cast<float>(triangleAt(phase));
-                    const float triangle = released - endpoint;
-                    // reset() establishes writeIndex=0. These samples never
-                    // need the general circular-index wrap operation.
-                    loop.delay[static_cast<std::size_t>(maximumDelaySamples - sample - 1)]
-                        = releasedAmplitude * polarisationGain * triangle;
-                }
-            };
-            if (modes == 1 && radius < 0.5)
-            {
-                // Away from the three corner images, the bounded kernel is
-                // exactly zero and the original triangle is unchanged. Pad
-                // each sample interval to cover float phase-rounding at its
-                // edges; cornerAt retains the exact original radius check.
-                const auto firstAt = [&] (double phase)
-                {
-                    return std::clamp(static_cast<int>(math::Floor(phase * length)) - 1,
-                                      0, length);
-                };
-                const auto lastAt = [&] (double phase)
-                {
-                    return std::clamp(static_cast<int>(math::Ceil(phase * length)) + 2,
-                                      0, length);
-                };
-                const std::array<std::array<int, 2>, 3> supports {{
-                    { 0, lastAt(radius) },
-                    { firstAt(localPosition - radius), lastAt(localPosition + radius) },
-                    { firstAt(1.0 - radius), length }
-                }};
-                int filled = 0;
-                for (const auto& support : supports)
-                {
-                    if (support[0] > filled)
-                        fillRange(std::false_type {}, filled, support[0]);
-                    filled = std::max(filled, support[0]);
-                    if (support[1] > filled)
-                        fillRange(std::true_type {}, filled, support[1]);
-                    filled = std::max(filled, support[1]);
-                }
-            }
-            else
-                fillRange(std::true_type {}, 0, length);
-        };
-        // Specialize outside the sample loop. Broad contacts retain every
-        // periodic image selected by the same analytic tail bound.
-        if (radius < 0.5)
-            initialise(nearestCorner);
-        else
-            initialise(periodicCorner);
+        pluck.Write(loop.delay, length, releasedAmplitude * polarisationGain, modes);
         if (unslipPole > 0.0)
         {
             const auto lineAt = [&loop] (int sample) -> float&
@@ -7700,7 +7549,7 @@ void AcustraEngine::fillContinuousSlipTriangle(int length, double position, int 
             // Images |image| >= 3 sit at |wrapped + image| >= 2.5, where q(2.5/sigma)
             // vanishes (< 7.5e-25) for every Pick aperture sigma <= 0.25.
             for (int image = -2; image <= 2; ++image)
-                sum += sigma * gaussianUnitCorner(math::Abs(wrapped + image) / sigma);
+                sum += sigma * pickups::GaussianUnitCorner(math::Abs(wrapped + image) / sigma);
             return sum;
         };
         return cornerScale * (images(phase) - images(phase - pos));
@@ -7946,7 +7795,7 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
     };
     const auto corner = [&] (double z)
     {
-        return sigma * gaussianUnitCorner(math::Abs(z) / sigma);
+        return sigma * pickups::GaussianUnitCorner(math::Abs(z) / sigma);
     };
     // Query the caller's mode once per waveform; never change it. Outer
     // images whose Gaussian result is exactly saturated can avoid libm's
