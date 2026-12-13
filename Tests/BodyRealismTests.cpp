@@ -48,14 +48,14 @@ struct AcustraEngineTestAccess
             for (int active = 0; active < bridge.activeModeCount; ++active)
             {
                 const auto index = bridge.activeModes[std::size_t(active)];
-                const auto& mode = bridge.heaveModes[index];
+                const auto& mode = bridge.modes[index];
                 const double immediate = -mode.numerator2 / (1.0 + mode.denominator2);
                 const auto response = immediate
                     + (mode.numerator1 * z + mode.numerator2 * z * z)
                         / (1.0 + mode.denominator1 * z + mode.denominator2 * z * z);
-                deployed[0] += double(bridge.residueHeave[index]) * response;
-                deployed[1] += double(bridge.residueCross[index]) * response;
-                deployed[2] += double(bridge.residueRock[index]) * response;
+                deployed[0] += mode.residueHeave * response;
+                deployed[1] += mode.residueCross * response;
+                deployed[2] += mode.residueRock * response;
             }
             const double omega = 2.0 * rate * std::tan(pi * frequency / rate);
             const auto section = [omega] (double center, double damping)
@@ -99,7 +99,7 @@ struct AcustraEngineTestAccess
         drive.impedance2 = 0.05f;
         if (engine.bridgeLoadFade_ < 1.0f)
         {
-            engine.bridgeLoad_.process(drive, engine.fadingBridgeLoad_,
+            engine.bridgeLoad_.Process(drive, engine.fadingBridgeLoad_,
                                       engine.bridgeLoadFade_);
             engine.bridgeLoadFade_ = std::min(1.0f,
                 engine.bridgeLoadFade_ + engine.bridgeLoadFadeStep_);
@@ -107,7 +107,7 @@ struct AcustraEngineTestAccess
                 engine.applyPendingBridge(true);
         }
         else
-            engine.bridgeLoad_.process(drive);
+            engine.bridgeLoad_.Process(drive);
         return engine.bridgeLoad_.displacement;
     }
     static void setBodySimd(AcustraEngine& engine, int mode)

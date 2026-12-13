@@ -32,9 +32,9 @@ struct AcustraEngineTestAccess
         for (const auto* load : { &e.bridgeLoad_, &e.fadingBridgeLoad_ })
             for (int i = 0; i < load->activeModeCount; ++i)
             {
-                const auto index = load->activeModes[i];
-                for (const auto* mode : { &load->heaveModes[index], &load->rockModes[index] })
-                    for (double x : { mode->input1, mode->output1, mode->output2 })
+                const auto& mode = load->modes[load->activeModes[i]];
+                for (std::size_t lane = 0; lane < 2; ++lane)
+                    for (double x : { mode.input1[lane], mode.output1[lane], mode.output2[lane] })
                         value(x);
             }
         double mic = 0.0;

@@ -240,8 +240,10 @@ void coupledModesAndResidues()
                 if(twin<0)continue;
                 const double expectedRatio=twin<2?expected.bridge[std::size_t(twin)]/reference.bridge[std::size_t(twin)]:1.0/r.mass;
                 if(twin<2)++lowCount;else ++plateCount;
-                const std::array<double,3> old {baseBridge.residueHeave[slot],baseBridge.residueCross[slot],baseBridge.residueRock[slot]};
-                const std::array<double,3> now {b.residueHeave[slot],b.residueCross[slot],b.residueRock[slot]};
+                const auto& baseMode = baseBridge.modes[slot];
+                const auto& mode = b.modes[slot];
+                const std::array<double,3> old {baseMode.residueHeave,baseMode.residueCross,baseMode.residueRock};
+                const std::array<double,3> now {mode.residueHeave,mode.residueCross,mode.residueRock};
                 for(int field=0;field<3;++field)
                     if(std::abs(old[std::size_t(field)])>1e-20)
                         worstBridge=std::max(worstBridge,std::abs(now[std::size_t(field)]/old[std::size_t(field)]/expectedRatio-1.0));
@@ -268,10 +270,13 @@ void floorAndPassivity()
             for(int wood=0;wood<3;++wood)
             {
                 p.bodyMaterial=static_cast<Wood>(wood);const auto e=engine(p,rate);const auto b=Access::bridge(*e);const auto table=Access::table(*e);const auto r=ratios(wood);
-                worstFloor=std::max({worstFloor,std::abs(b.residueHeave.back()/reference.residueHeave.back()/r.floor-1.0),
-                    std::abs(b.residueRock.back()/reference.residueRock.back()/r.floor-1.0),
+                const auto& floor = b.modes.back();
+                const auto& baseFloor = reference.modes.back();
+                worstFloor=std::max({worstFloor,
+                    std::abs(float(floor.residueHeave)/float(baseFloor.residueHeave)/r.floor-1.0),
+                    std::abs(float(floor.residueRock)/float(baseFloor.residueRock)/r.floor-1.0),
                     std::abs(table.plateWeight/referenceTable.plateWeight/r.floor-1.0)});
-                expect(b.residueCross.back()==0.0f,"Wood floor gained an unsupported cross residue");
+                expect(floor.residueCross==0.0,"Wood floor gained an unsupported cross residue");
                 for(int mode=0;mode<Access::count(*e);++mode)
                     largestPole=std::max(largestPole,Access::radius(*e,mode));
                 for(int i=0;i<96;++i)
