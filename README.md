@@ -39,6 +39,14 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.78 — 2026-12-13 — Softer octave emphasis through the microphones
+
+- Three overlapping corrections made high notes sound metallic, especially
+  when a body resonance favoured the octave. Both microphone captures now
+  use a gentler contour. The default phrase stays within 0.02 LU of its
+  previous level. String tuning, decay, the dedicated pickup and saved
+  controls are unchanged. See the [fretboard and recording comparisons](Docs/validation/microphone-octaves-2026-12-13.md).
+
 ### 1.9.77 — 2026-12-08 — Difference-form Thiran fractional delay and AVX2 body-state determinism
 
 - String loop fractional delay reads and dispersion handoffs now run the
@@ -1509,14 +1517,12 @@ separates verified errors from accepted approximations.
 - Strum direction follows an interval rule, not the host's beat grid. A
   listening pass of the interval rule decides whether a beat-grid rule is
   needed.
-- A Pick's level falls with pitch as the picked Eastman E1D recording's does
-  since 1.9.42 moved its hand (Jumbo Steel Pick over MIDI 40-76: −2.3 to −2.8
-  dB per octave in the attack against the recording's −1.9, −2.5 to −3.0 in
-  the sustain against −3.3; they were −0.6 to −0.9 and −0.2 to −0.5;
-  `Tools/MeasureCorpusLevels.py`). The Finger and Thumb follow
-  the finger-plucked recording since 1.9.25. The player's effort and the
-  player's string choice are inside the recorded slope, so a corpus with
-  both noted would say how much is the body's.
+- Pick position changes the level and colour of high notes. The
+  1.9.42 comparison with the Eastman E1D used a hand farther from the
+  saddle. Since 1.9.63 the Pick can play nearer the bridge again, at
+  40% of the Finger distance. The recording lacks string choice and
+  picking effort per note, so the contribution of the body to the
+  recorded level slope remains uncertain.
 - The upstroke's level offset and tilt, the stroke edges and the release
   pitch fall are corpus means; players' accents, a finger's release speed and
   upstrokes' thinner bass reach are not separated or modelled. A per-stroke
@@ -1640,8 +1646,9 @@ separates verified errors from accepted approximations.
   four passes, not converged) kept lowering 90-180 Hz to reach a 160-250 Hz
   cut its sections cannot make, and read worse on the Eastman finger-plucked
   take (6.77 to 6.97) and on GuitarSet's 80-160 Hz octave (0.6 to 5.5 dB
-  under). The voicing is 1.9.41's. Renders still stand 7 dB over GuitarSet's
-  recordings in the 640-1280 Hz octave.
+  under). That comparison found 7 dB of excess energy at 640–1280 Hz.
+  The 1.9.78 microphone correction was checked against the Eastman E1D.
+  A new GuitarSet comparison remains open.
 - The pluck is a propagated ideal shape, not a finger-loaded rest state.
   At engine rates of at least 32 kHz, stopped notes at 350 Hz and above use
   four allpass sections: H1-H12 are individual physical targets, followed
