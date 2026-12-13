@@ -32,7 +32,6 @@
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/CpuFeatures.h"
 #include "ProtocodusDSP/Math/FastMath.h"
-#include "ProtocodusDSP/Math/LinearAlgebra.h"
 #include "ProtocodusDSP/Math/NoiseCurve.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Math/Simd.h"
@@ -1504,9 +1503,9 @@ double fitPhaseAngle(double imaginary, double real) noexcept
 }
 
 // Keep the derivative's sine separate from the denominator's cosine in
-// Jacobian-only builds. The SDK backend can fuse them into a sincos call
+// Jacobian-only passes. The SDK backend can fuse them into a sincos call
 // whose rounding differs from the original full evaluation.
-[[maybe_unused]] ACUSTRA_NOINLINE double dispersionJacobianPoleSine(double angle) noexcept
+ACUSTRA_NOINLINE double dispersionJacobianPoleSine(double angle) noexcept
 {
     return math::Sin(angle);
 }
@@ -1656,127 +1655,22 @@ double worstPartialCents(const DispersionPartials& partials,
 // function of the arguments, not of how far the iteration happened to get.
 template <int order = 3>
 void refineDispersionDesign(const DispersionPartials& partials,
-                            double x[dispersionDesignValues],
+                            double (&x)[dispersionDesignValues],
                             double pull) noexcept
 {
-    constexpr int capacity = DispersionPartials::capacity;
-    const int count = partials.highest;
-    double start[order] {};
-    double pullScale[order] {};
-    for (int index = 1; index < order; ++index)
+    const auto evaluate = [&](const double* values, int anchor, double* errors,
+                              double (*jacobian)[order], filters::DispersionFitPass pass)
     {
-        start[index] = x[index];
-        pullScale[index] = pull / start[index];
-    }
-    const auto bound = [&partials] (double values[dispersionDesignValues])
-    {
-        values[0] = std::clamp(values[0], 3.0,
-            static_cast<double>(partials.maximumDelay - 3));
-        for (int section = 0; section < (order - 1) / 2; ++section)
+        // The accepted trial already computed the errors at this tap.
+        if (pass == filters::DispersionFitPass::Accepted)
         {
-            values[1 + 2 * section] = std::clamp(values[1 + 2 * section], 0.1,
-                order == 3 ? 40.0 : std::min(100.0, 4.0 / partials.omega0));
-            values[2 + 2 * section] = std::clamp(values[2 + 2 * section], 0.05,
-                order == 3 ? 20.0 : 0.95 * piDouble / partials.omega0);
+            dispersionResiduals<order, false>(partials, values, anchor, nullptr, jacobian);
+            return;
         }
+        dispersionResiduals<order>(partials, values, anchor, errors, jacobian);
     };
-    const auto cost = [&] (const double residuals[capacity],
-                           const double values[dispersionDesignValues])
-    {
-        double sum = 0.0;
-        for (int index = 0; index < count; ++index)
-            sum += residuals[index] * residuals[index];
-        for (int index = 1; index < order; ++index)
-        {
-            const double offset = pullScale[index] * (values[index] - start[index]);
-            sum += offset * offset;
-        }
-        return sum;
-    };
-    for (int round = 0; round < 4; ++round)
-    {
-        const int anchor = filters::Thiran2DelayAnchor(x[0]);
-        double residuals[capacity] {};
-        double jacobian[capacity][order] {};
-        dispersionResiduals(partials, x, anchor, residuals, jacobian);
-        double current = cost(residuals, x);
-        double damping = 1.0e-4;
-        for (int iteration = 0; iteration < (order == 3 ? 60 : 8); ++iteration)
-        {
-            double normal[order][order] {};
-            double gradient[order] {};
-            for (int row = 0; row < order; ++row)
-            {
-                for (int column = 0; column <= row; ++column)
-                {
-                    for (int index = 0; index < count; ++index)
-                        normal[row][column] += jacobian[index][row]
-                                             * jacobian[index][column];
-                    normal[column][row] = normal[row][column];
-                }
-                for (int index = 0; index < count; ++index)
-                    gradient[row] -= jacobian[index][row] * residuals[index];
-                normal[row][row] += pullScale[row] * pullScale[row];
-                if (row > 0)
-                    gradient[row] -= pullScale[row] * pullScale[row]
-                                   * (x[row] - start[row]);
-            }
-            bool improved = false;
-            double improvement = 0.0;
-            for (int attempt = 0; attempt < 10 && !improved; ++attempt)
-            {
-                double damped[order][order] {};
-                for (int row = 0; row < order; ++row)
-                    for (int column = 0; column < order; ++column)
-                        damped[row][column] = normal[row][column]
-                            + (row == column
-                                ? damping * normal[row][row] + 1.0e-15 : 0.0);
-                double step[order] {};
-                if (!math::SolveLinearSystem(damped, gradient, step, 1.0e-13))
-                {
-                    damping *= 8.0;
-                    continue;
-                }
-                double candidate[dispersionDesignValues] {};
-                std::copy(x, x + dispersionDesignValues, candidate);
-                for (int item = 0; item < order; ++item)
-                    candidate[item] += step[item];
-                bound(candidate);
-                double candidateResiduals[capacity] {};
-                dispersionResiduals<order>(partials, candidate, anchor,
-                                    candidateResiduals, nullptr);
-                const double candidateCost = cost(candidateResiduals,
-                                                  candidate);
-                if (candidateCost < current)
-                {
-                    improvement = (current - candidateCost) / current;
-                    std::copy(candidate, candidate + dispersionDesignValues,
-                              x);
-#if defined(JUKEBOX_SDK)
-                    std::copy(candidateResiduals, candidateResiduals + capacity,
-                              residuals);
-#endif
-                    current = candidateCost;
-                    damping = std::max(damping * 0.2, 1.0e-12);
-                    improved = true;
-                }
-                else
-                    damping *= 8.0;
-            }
-            if (!improved || improvement < 1.0e-10)
-                break;
-#if defined(JUKEBOX_SDK)
-            // The accepted trial already evaluated the residuals at this tap.
-            // Keep native builds on the original libm call path.
-            dispersionResiduals<order, false>(partials, x, anchor, nullptr,
-                                               jacobian);
-#else
-            dispersionResiduals(partials, x, anchor, residuals, jacobian);
-#endif
-        }
-        if (filters::Thiran2DelayAnchor(x[0]) == anchor)
-            break;
-    }
+    filters::RefineThiranDispersion<order, DispersionPartials::capacity>(
+        x, partials.highest, partials.omega0, partials.maximumDelay, pull, evaluate);
 }
 
 // The base design fits H1 through H12 to the stiff-string law. A second
