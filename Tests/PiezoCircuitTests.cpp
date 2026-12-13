@@ -54,7 +54,7 @@ struct AcustraEngineTestAccess
     static float saddleLoad(const AcustraEngine& engine) { return engine.piezoSaddleLoad_; }
     static float maximumSaddleLoad(const AcustraEngine& engine)
     { return engine.piezoSaddleMaximumLoad_; }
-    static float normalPort(const AcustraEngine& engine) { return engine.lastImpedanceSum_; }
+    static float normalPort(const AcustraEngine& engine) { return engine.lastSaddleLoad_.sum; }
     static float retainedPort(const AcustraEngine& engine)
     {
         float result = 0.0f;

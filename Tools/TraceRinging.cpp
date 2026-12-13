@@ -105,7 +105,7 @@ struct AcustraEngineTestAccess
     {
         result.insert(result.end(), {e.lastBridgeVelocity_, e.lastBridgeBodyForce_,
             e.lastBridgeReactionForce_, e.lastBridgePower_,
-            e.lastBridgeBodyPower_, e.lastImpedanceSum_});
+            e.lastBridgeBodyPower_, e.lastSaddleLoad_.sum});
         for (const auto& v : e.voices_)
         {
             result.push_back(v.loops[0].displacementAt(0.25f));

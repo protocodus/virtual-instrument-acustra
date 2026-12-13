@@ -3018,7 +3018,6 @@ void AcustraEngine::resetSoundState() noexcept
     }
     piezoForceDerivative_.Reset();
     lastPiezoWave_ = lastPiezoForce_ = 0.0f;
-    lastPiezoImpedanceSum_ = lastPiezoImpedanceMoment_ = 0.0f;
     bridgeLoad_.Reset();
     for (auto& derivative : bridgePowerDerivatives_)
         derivative.Reset();
@@ -3041,9 +3040,7 @@ void AcustraEngine::resetSoundState() noexcept
     // A cleared bridge has no fade left to wait for.
     if (bridgeUpdatePending_)
         applyPendingBridge(false);
-    lastImpedanceSum_ = 0.0f;
-    lastImpedanceMoment_ = 0.0f;
-    lastImpedanceInertia_ = 0.0f;
+    lastSaddleLoad_ = SaddleDrive::Load {};
     bodyBank_.reset();
     fadingBodyBank_.reset();
 }
@@ -10756,14 +10753,7 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         std::array<float, stringCount> excitation {};
         std::array<float, stringCount> tailIncident {};
         std::array<float, stringCount> tailParallelIncident {};
-        BridgeDrive drive {};
-        // The same heave sums with each string's piezo sensitivity: the
-        // incident force and the two impedance moments a weighted saddle
-        // force needs (renderPiezo). Unit weights reproduce the junction's
-        // own sums bit for bit.
-        float piezoIncident = 0.0f;
-        float piezoImpedance0 = 0.0f;
-        float piezoImpedance1 = 0.0f;
+        SaddleDrive saddle {};
         float axialBodyForce = 0.0f, axialBodyMoment = 0.0f, axialPiezoForce = 0.0f;
         const float saddleHeight = saddleHeightRatio();
         for (int string = 0; string < stringCount; ++string)
@@ -10956,28 +10946,10 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
             {
                 const float port = voice.characteristicImpedance
                                  * voice.appliedBendImpedanceScale;
-                const float tailPort = voice.tailActive
-                    ? voice.tailCharacteristicImpedance : 0.0f;
-                const float branchImpedance = port + tailPort;
-                // Keep the existing summed-incident arithmetic when both
-                // branches have the same impedance, as ordinary unbent
-                // re-plucks do. A changed member bend needs separate weights.
-                float incident = 2.0f * port
-                    * (verticalIncident[static_cast<std::size_t>(string)]
-                       + tailIncident[static_cast<std::size_t>(string)]);
-                if (voice.tailActive && tailPort != port)
-                    incident = 2.0f * port
-                        * verticalIncident[static_cast<std::size_t>(string)]
-                        + 2.0f * tailPort
-                        * tailIncident[static_cast<std::size_t>(string)];
-                drive.impedance0 += branchImpedance;
-                drive.impedance1 += arm * branchImpedance;
-                drive.impedance2 += arm * arm * branchImpedance;
-                drive.incidentHeave += incident;
-                drive.incidentRock += arm * incident;
-                const float piezoWeight
-                    = piezoStringWeights_[static_cast<std::size_t>(string)];
-                piezoIncident += piezoWeight * incident;
+                const auto index = static_cast<std::size_t>(string);
+                const float piezoWeight = piezoStringWeights_[index];
+                saddle.AddNormal(arm, piezoWeight, { port, verticalIncident[index] },
+                    { voice.tailActive, { voice.tailCharacteristicImpedance, tailIncident[index] } });
                 // The static force the hand held this string aside with,
                 // let go at its pluck (initialisePluck), enters as an
                 // external force on the saddle at this string's point:
@@ -11011,9 +10983,7 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                     voice.releaseStepForce = force;
                     voice.releaseStepLevel
                         = releaseStepPole_ * voice.releaseStepLevel + force;
-                    drive.incidentHeave += voice.releaseStepLevel;
-                    drive.incidentRock += arm * voice.releaseStepLevel;
-                    piezoIncident += piezoWeight * voice.releaseStepLevel;
+                    saddle.AddForce(arm, piezoWeight, voice.releaseStepLevel);
                     if (++voice.releaseStepAge >= releaseStepSamples_)
                     {
                         voice.releaseStepAge = -1;
@@ -11021,27 +10991,12 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                         voice.releaseStepSlip = 0.0f;
                     }
                 }
-                const float piezoBranch = piezoWeight * branchImpedance;
-                piezoImpedance0 += piezoBranch;
-                piezoImpedance1 += arm * piezoBranch;
-                // The parallel polarisation's port on the rocking coordinate
-                // (see saddleHeightRatio): its incident force times h/a is a
-                // moment, and it presents (h/a)^2 of its impedance there. The
-                // retained tail's parallel plane is a second such port, at
-                // the impedance the tail captured.
                 if (saddleHeight != 0.0f)
                 {
-                    drive.impedance2 += saddleHeight * saddleHeight * port;
-                    drive.incidentRock -= saddleHeight * 2.0f * port
-                        * horizontalIncident[static_cast<std::size_t>(string)];
+                    saddle.AddParallel(saddleHeight, { port, horizontalIncident[index] });
                     if (voice.tailActive)
-                    {
-                        drive.impedance2 += saddleHeight * saddleHeight
-                                          * tailPort;
-                        drive.incidentRock -= saddleHeight * 2.0f * tailPort
-                            * tailParallelIncident[
-                                static_cast<std::size_t>(string)];
-                    }
+                        saddle.AddParallel(saddleHeight,
+                            { voice.tailCharacteristicImpedance, tailParallelIncident[index] });
                 }
             }
         }
@@ -11054,23 +11009,8 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         // that arrived as a transient of 0.96 against a 0.008 background, and
         // it stored the modes' energy until the next note released it as a
         // click.
-        if (drive.impedance0 > 1.0e-6f)
-        {
-            lastImpedanceSum_ = drive.impedance0;
-            lastImpedanceMoment_ = drive.impedance1;
-            lastImpedanceInertia_ = drive.impedance2;
-            lastPiezoImpedanceSum_ = piezoImpedance0;
-            lastPiezoImpedanceMoment_ = piezoImpedance1;
-        }
-        else if (lastImpedanceSum_ > 1.0e-6f)
-        {
-            drive.impedance0 = lastImpedanceSum_;
-            drive.impedance1 = lastImpedanceMoment_;
-            drive.impedance2 = lastImpedanceInertia_;
-            piezoImpedance0 = lastPiezoImpedanceSum_;
-            piezoImpedance1 = lastPiezoImpedanceMoment_;
-        }
-        const bool portIsLoaded = drive.impedance0 > 1.0e-6f;
+        const bool portIsLoaded = saddle.HoldLoad(lastSaddleLoad_);
+        const auto& drive = saddle.bridge;
         // This observation approximation is loaded by the same normal ports
         // as the mechanical junction, after its retained-load fallback. No
         // new impedance is inserted into that junction. Tuning and bend
@@ -11104,10 +11044,9 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         // Each string's saddle force is its incident force less its port
         // moving with the saddle, F_i = inc_i - Z_i (x + u_i r); the piezo
         // reads their weighted sum, written as mainIntegratedForce is.
-        float piezoWave = portIsLoaded ? piezoIncident : 0.0f;
+        float piezoWave = portIsLoaded ? saddle.piezoIncident : 0.0f;
         if (bridgeCouplingEnabled_ && portIsLoaded)
-            piezoWave = piezoIncident - piezoImpedance0 * bridgeDisplacement
-                - piezoImpedance1 * bridgeRotation;
+            piezoWave = saddle.PiezoWave(bridgeDisplacement, bridgeRotation);
         lastPiezoWave_ = piezoWave;
         const float sampleRateRatio = sampleRateRatio_;
         if (bridgeDerivativesNeedPriming_
