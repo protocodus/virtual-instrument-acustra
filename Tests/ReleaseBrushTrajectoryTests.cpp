@@ -50,10 +50,10 @@ struct AcustraEngineTestAccess
         engine->startReleaseNoise(voice, string, fretSide);
         Brush result { { voice.releaseNoiseBandA1, voice.releaseNoiseBandA2,
             voice.releaseNoiseBandA3, voice.releaseNoiseBandK,
-            voice.releaseNoiseBrushRiseDecay, voice.releaseNoiseBrushFallDecay,
-            voice.releaseNoiseBrush, voice.releaseNoiseTouch,
-            voice.releaseNoiseCoefficient, voice.releaseNoiseLeak },
-            voice.releaseNoiseSamples, voice.releaseNoiseState, {} };
+            voice.releaseBrushEnvelope.riseDecay, voice.releaseBrushEnvelope.fallDecay,
+            voice.releaseNoiseBrush, voice.releaseTouch.amplitude,
+            voice.releaseTouch.coefficient, voice.releaseTouch.leak },
+            voice.releaseTouch.remaining, voice.releaseNoiseState, {} };
         if (render)
         {
             result.signal.reserve(static_cast<std::size_t>(result.samples + 1));
