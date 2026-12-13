@@ -2,6 +2,7 @@
 // Real-reference spread is evidence for the listening hypothesis, not a claim
 // that the unlabelled Eastman takes were played at identical force or frets.
 #include "DSP/AcustraEngine.h"
+#include "ProtocodusDSP/Pickups/PickRelease.h"
 
 #include <algorithm>
 #include <array>
@@ -40,8 +41,6 @@ struct AcustraEngineTestAccess
     static void merge(Loop& fresh, Loop& previous, float gain,
                       const float* increments = nullptr)
     { AcustraEngine::mergeRepluckLoop(fresh, previous, gain, increments); }
-    static double gaussianStep(double argument, bool nearestRounding)
-    { return AcustraEngine::gaussianReleaseStep(argument, nearestRounding); }
     static float chordGrip(AcustraEngine& engine, PickingTechnique technique, float velocity,
                            float length, int stringIndex, float palm = 0.0f, bool sweep = false)
     {
@@ -191,7 +190,7 @@ void testGaussianReleaseStepUsesFastMathWithinTolerance()
 #else
     constexpr std::array<unsigned, 1> flushModes { 0u };
 #endif
-    // gaussianReleaseStep uses ProtocodusDSP::math::Erfc instead of libm
+    // PickRelease::Step uses ProtocodusDSP::math::Erfc instead of libm
     // std::erfc so Reason/C++17 builds emit zero libm symbols; verify exact
     // bit match against FastMath::Erfc (including the -28/+28 saturation edges)
     // and agreement within 1e-14 relative error against native libm erfc.
@@ -199,8 +198,7 @@ void testGaussianReleaseStepUsesFastMathWithinTolerance()
     const auto check = [&](double argument)
     {
         const double fastReference = 0.5 * protocodus::dsp::math::Erfc(argument);
-        const double result = Access::gaussianStep(argument,
-            std::fegetround() == FE_TONEAREST);
+        const double result = protocodus::dsp::pickups::PickRelease::Step(argument);
         expect(std::memcmp(&result, &fastReference, sizeof(double)) == 0,
                "Gaussian release saturation changed FastMath::Erfc bits");
         const double reference = 0.5 * nativeErfc(argument);

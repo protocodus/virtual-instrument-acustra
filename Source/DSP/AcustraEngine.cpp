@@ -39,15 +39,10 @@
 #include "ProtocodusDSP/Modal/StringBody.h"
 #include "ProtocodusDSP/Pickups/GaussianAperture.h"
 #include "ProtocodusDSP/Pickups/PickBendingProfile.h"
+#include "ProtocodusDSP/Pickups/PickRelease.h"
 
 #include <algorithm>
 #include <cassert>
-#if __has_include(<cfenv>)
-#include <cfenv>
-#define ACUSTRA_HAS_FLOATING_POINT_ENVIRONMENT 1
-#else
-#define ACUSTRA_HAS_FLOATING_POINT_ENVIRONMENT 0
-#endif
 #if !defined(PH_LIBCPP_NO_LONG_DOUBLE_MATH)
 #include <cmath>
 #endif
@@ -94,7 +89,6 @@ namespace pickups = protocodus::dsp::pickups;
 namespace modal = protocodus::dsp::modal;
 namespace control = protocodus::dsp::control;
 constexpr double piDouble = math::kPi;
-constexpr double sqrt2Double = math::kSqrt2;
 
 template <typename T>
 class ConstSpan
@@ -7732,189 +7726,12 @@ void AcustraEngine::applyPadRelease(StringLoop& loop, int length,
         lineAt(sample) -= rest;
 }
 
-double AcustraEngine::gaussianReleaseStep(double argument,
-                                          bool nearestRounding) noexcept
-{
-    // For x >= 28, erfc(x) < exp(-x*x)/(x*sqrt(pi)) < 7e-343,
-    // below half the smallest IEEE double subnormal; erfc(-x) rounds to 2.
-    if (nearestRounding && std::numeric_limits<double>::is_iec559
-        && std::numeric_limits<double>::radix == 2
-        && std::numeric_limits<double>::digits == 53
-        && std::numeric_limits<double>::min_exponent == -1021)
-    {
-        if (argument >= 28.0) return 0.0;
-        if (argument <= -28.0) return 1.0;
-    }
-    return 0.5 * math::Erfc(argument);
-}
-
 double AcustraEngine::writePickRelease(StringLoop& loop, int length, float height,
                                        float position, float aperture, int modes,
                                        float releaseShare, double slipPole,
                                        float referenceDelay) noexcept
 {
-    // As the shape's own bound (initialisePluck): p of the written line.
-    // The reference grid below moves it (setApex) and puts it back.
-    float p = clamp(position, 0.01f, 0.95f);
-    double apex = static_cast<double>(p);
-    const auto bridgeFraction = [] (double phase)
-    {
-        phase -= math::Floor(phase);
-        return phase < 0.5 ? 2.0 * phase : 2.0 * (1.0 - phase);
-    };
-    const auto displacementWave = [&] (double phase)
-    {
-        const double wrapped = phase - math::Floor(phase);
-        const double fraction = bridgeFraction(wrapped);
-        const double triangle = fraction < apex ? fraction / apex
-                                                : (1.0 - fraction) / (1.0 - apex);
-        return (wrapped < 0.5 ? -0.5 : 0.5) * triangle;
-    };
-    // The same continuous Gaussian contact initialisePluck's shape uses,
-    // sigma the aperture in loop phase, applied exactly to both components.
-    // The rest wave is piecewise linear with its two slope changes at the
-    // folded apex, p/2 and 1-p/2, so smoothing adds sigma*q(|z|/sigma) there
-    // (q the tabulated corner function). The velocity wave is the unit box
-    // between those two points, whose smoothing is the difference of two
-    // Gaussian edges; taking the whole box rather than a sharp box plus a
-    // correction leaves nothing to decide at a sample landing exactly on an
-    // edge, which the first sample always does. Periodic images within the
-    // kernel's reach are summed. The node projection for a natural harmonic
-    // follows; all of it is linear, so both components are treated alike.
-    const double sigma = std::max(static_cast<double>(aperture), 1.0e-9);
-    double cornerA = 0.5 * apex;
-    double cornerB = 1.0 - 0.5 * apex;
-    double slopeChange = 1.0 / (apex * (1.0 - apex));
-    const auto setApex = [&] (float share)
-    {
-        p = share;
-        apex = static_cast<double>(p);
-        cornerA = 0.5 * apex;
-        cornerB = 1.0 - 0.5 * apex;
-        slopeChange = 1.0 / (apex * (1.0 - apex));
-    };
-    const auto corner = [&] (double z)
-    {
-        return sigma * pickups::GaussianUnitCorner(math::Abs(z) / sigma);
-    };
-    // Query the caller's mode once per waveform; never change it. Outer
-    // images whose Gaussian result is exactly saturated can avoid libm's
-    // underflow work without changing the edge or the image sum's order.
-#if ACUSTRA_HAS_FLOATING_POINT_ENVIRONMENT
-    const bool nearestRounding = std::fegetround() == FE_TONEAREST;
-#else
-    // Jukebox's restricted C++ runtime has no floating-point environment
-    // query. Keep libm's exact path rather than assume a rounding mode and
-    // apply a shortcut whose proof requires round-to-nearest binary64.
-    constexpr bool nearestRounding = false;
-#endif
-    const auto step = [&] (double z)
-    {
-        const double argument = -z / (sigma * sqrt2Double);
-        return gaussianReleaseStep(argument, nearestRounding);
-    };
-    const auto images = [] (double z, const auto& kernel)
-    {
-        const double wrapped = z - math::Floor(z + 0.5);
-        double sum = 0.0;
-        for (int image = -2; image <= 2; ++image)
-            sum += kernel(wrapped + static_cast<double>(image));
-        return sum;
-    };
-    const auto smoothedDisplacement = [&] (double phase)
-    {
-        return displacementWave(phase) + slopeChange
-            * (images(phase - cornerA, corner) - images(phase - cornerB, corner));
-    };
-    const auto smoothedVelocity = [&] (double phase)
-    {
-        const double wrapped = phase - math::Floor(phase);
-        double sum = 0.0;
-        for (int image = -2; image <= 2; ++image)
-            sum += step(wrapped - cornerA + static_cast<double>(image))
-                 - step(wrapped - cornerB + static_cast<double>(image));
-        return sum;
-    };
-    const auto released = [&] (const auto& smoothed, float phase)
-    {
-        if (modes <= 1)
-            return static_cast<float>(smoothed(static_cast<double>(phase)));
-        double sum = 0.0;
-        for (int shift = 0; shift < modes; ++shift)
-            sum += smoothed(static_cast<double>(phase)
-                            + static_cast<double>(shift) / static_cast<double>(modes));
-        return static_cast<float>(sum / static_cast<double>(modes));
-    };
-    // Phases are read in the fitted frame below, advanced by half the apex
-    // phase; the energies are summed on that same sampled grid, because a
-    // step smoothed over less than a sample lands on one difference or two
-    // depending on where the grid falls, and the share must describe what
-    // is written.
-    const auto phaseOn = [&p] (int grid, int sample)
-    {
-        return static_cast<float>(sample - 1) / static_cast<float>(grid)
-             - 0.5f * p;
-    };
-    const auto phaseOf = [&] (int sample)
-    {
-        return phaseOn(length, sample);
-    };
-    struct GridEnergies
-    {
-        double displacement { 0.0 };
-        double velocity { 0.0 };
-        double cross { 0.0 };
-    };
-    // The two waves' summed squared differences and cross term over one
-    // period of `grid` samples, the waves kept for a later pass if asked.
-    const auto energiesOn = [&] (int grid, bool keep)
-    {
-        GridEnergies energies;
-        float previousDisplacement = released(smoothedDisplacement,
-                                              phaseOn(grid, grid));
-        float previousVelocity = released(smoothedVelocity, phaseOn(grid, grid));
-        for (int sample = 1; sample <= grid; ++sample)
-        {
-            const float displacement = released(smoothedDisplacement,
-                                                phaseOn(grid, sample));
-            const float velocity = released(smoothedVelocity, phaseOn(grid, sample));
-            if (keep)
-            {
-                pickReleaseDisplacement_[static_cast<std::size_t>(sample - 1)] = displacement;
-                pickReleaseVelocity_[static_cast<std::size_t>(sample - 1)] = velocity;
-            }
-            const double displacementStep = displacement - previousDisplacement;
-            const double velocityStep = velocity - previousVelocity;
-            energies.displacement += displacementStep * displacementStep;
-            energies.velocity += velocityStep * velocityStep;
-            energies.cross += displacementStep * velocityStep;
-            previousDisplacement = displacement;
-            previousVelocity = velocity;
-        }
-        return energies;
-    };
-    // The slipped displacement's energy and its cross term with the
-    // velocity, on a grid whose slipped line (per unit height) and velocity
-    // are read at each sample.
-    const auto slippedOn = [] (int grid, const auto& lineAt,
-                               const auto& velocityAt)
-    {
-        GridEnergies energies;
-        double previousLine = lineAt(grid);
-        float previousVelocity = velocityAt(grid);
-        for (int sample = 1; sample <= grid; ++sample)
-        {
-            const double line = lineAt(sample);
-            const float velocity = velocityAt(sample);
-            const double lineStep = line - previousLine;
-            const double velocityStep = velocity - previousVelocity;
-            energies.displacement += lineStep * lineStep;
-            energies.cross += lineStep * velocityStep;
-            previousLine = line;
-            previousVelocity = velocity;
-        }
-        return energies;
-    };
+    pickups::PickRelease release(position, aperture, modes);
     // The fitted level law describes the displacement the tip leaves behind;
     // the velocity it also leaves is energy on top of that. Redistributing
     // one fitted energy between the two instead was tried and read worse on
@@ -8004,10 +7821,11 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
         // The kink is a share of the line it is written on, which is the
         // string's period over that line's rounded length (initialisePluck);
         // the same point on the string is its own share of the 48 kHz line.
-        const float hostShare = p;
-        setApex(clamp(static_cast<float>(static_cast<double>(hostShare) * length
-            * (48000.0 / sampleRate_) / grid), 0.01f, 0.95f));
-        const auto reference = energiesOn(grid, true);
+        const float hostShare = release.Position();
+        release.SetApex(static_cast<float>(static_cast<double>(hostShare) * length
+            * (48000.0 / sampleRate_) / grid));
+        const auto reference = release.EnergiesOn(grid, pickReleaseDisplacement_,
+                                                   pickReleaseVelocity_);
         referenceSolved = true;
         if (reference.velocity > 0.0)
         {
@@ -8025,12 +7843,12 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
                 // The rest line per unit height, from zero at the bridge,
                 // using the exact continuous-slip integral at 48 kHz.
                 const double referenceTau = -1.0 / math::Log(referencePole);
-                fillContinuousSlipTriangle(grid, static_cast<double>(p), modes,
+                fillContinuousSlipTriangle(grid, static_cast<double>(release.Position()), modes,
                     referenceTau, static_cast<double>(aperture));
                 for (int sample = 0; sample < grid; ++sample)
                     pickReleaseDisplacement_[static_cast<std::size_t>(sample)]
                         = static_cast<float>(-continuousSlipWave_[static_cast<std::size_t>(sample)]);
-                const auto slipped = slippedOn(grid,
+                const auto slipped = pickups::PickRelease::SlippedOn(grid,
                     [this] (int sample)
                     {
                         return static_cast<double>(pickReleaseDisplacement_[
@@ -8060,12 +7878,10 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
     }
 
     if (referenceSolved)
-        setApex(clamp(position, 0.01f, 0.95f));
+        release.SetApex(position);
 
     // Kept for the write pass below, which reads the same phases.
-    const bool kept = length >= 1
-        && length <= static_cast<int>(pickReleaseDisplacement_.size());
-    const auto host = energiesOn(length, kept);
+    const auto host = release.EnergiesOn(length, pickReleaseDisplacement_, pickReleaseVelocity_);
     float hump = 0.0f;
     if (referenceSolved)
         hump = rest * static_cast<float>(referenceHump);
@@ -8088,13 +7904,13 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
     // them.
     const auto displacementAt = [&] (int sample)
     {
-        return kept ? pickReleaseDisplacement_[static_cast<std::size_t>(sample - 1)]
-                    : released(smoothedDisplacement, phaseOf(sample));
+        return host.retained ? pickReleaseDisplacement_[static_cast<std::size_t>(sample - 1)]
+                             : release.At(length, sample).displacement;
     };
     const auto velocityAt = [&] (int sample)
     {
-        return kept ? pickReleaseVelocity_[static_cast<std::size_t>(sample - 1)]
-                    : released(smoothedVelocity, phaseOf(sample));
+        return host.retained ? pickReleaseVelocity_[static_cast<std::size_t>(sample - 1)]
+                             : release.At(length, sample).velocity;
     };
     const auto frame = [&] (int sample)
     {
@@ -8109,7 +7925,7 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
         return referenceSlopeEnergy;
     }
     const double tau = -1.0 / math::Log(slipPole);
-    writeContinuousSlipTriangle(loop, length, rest, p, modes, tau, aperture);
+    writeContinuousSlipTriangle(loop, length, rest, release.Position(), modes, tau, aperture);
     const auto humpFrame = [&] (int sample)
     {
         return -hump * velocityAt(sample);
@@ -8126,7 +7942,7 @@ double AcustraEngine::writePickRelease(StringLoop& loop, int length, float heigh
                 wrapDelayIndex(loop.writeIndex - sample))])
                 / static_cast<double>(-rest);
         };
-        const auto slipped = slippedOn(length, lineAt, velocityAt);
+        const auto slipped = pickups::PickRelease::SlippedOn(length, lineAt, velocityAt);
         hump = rest * static_cast<float>(solvedHump(
             static_cast<double>(releaseShare) * slipped.displacement,
             slipped.cross, host.velocity));
