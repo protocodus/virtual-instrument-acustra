@@ -15,15 +15,18 @@ struct AcustraEngineTestAccess {
     static Voice& voice(AcustraEngine& e) { return e.voices_[0]; }
     static void emit(AcustraEngine& e, float source) {
         auto& v = voice(e);
-        e.queueReleaseNoisePaths(v, v.releaseNoiseTravel.Process(source));
+        v.releaseNoiseTravel.Send(v.repluckArrivals, source);
     }
     static int change(AcustraEngine& e, float first, float second) {
         auto& v = voice(e);
-        const int drained = e.drainReleaseNoiseTravel(v);
+        const int drained = v.releaseNoiseTravel.Drain(v.repluckArrivals);
         v.releaseNoiseTravel.Reset(first, second, e.activeDelaySamples());
         return drained;
     }
-    static int drain(AcustraEngine& e) { return e.drainReleaseNoiseTravel(voice(e)); }
+    static int drain(AcustraEngine& e) {
+        auto& v = voice(e);
+        return v.releaseNoiseTravel.Drain(v.repluckArrivals);
+    }
     static bool publicGeometry() {
         auto e = std::make_unique<AcustraEngine>();
         EngineParameters p; p.releaseNoise = .1f; p.room = .1f;
@@ -67,7 +70,9 @@ struct AcustraEngineTestAccess {
             std::array<float,2>{.010001f,.99f}, {1.1f,2.1f},
             {138.22f,1024.75f}, {8190.1f,7.31f}}) {
             auto e=std::make_unique<AcustraEngine>();
-            auto& v=voice(*e); v.releaseNoiseNormal=.8660254f;v.releaseNoiseParallel=.5f;
+            auto& v = voice(*e);
+            v.releaseNoiseTravel.normal = 0.8660254f;
+            v.releaseNoiseTravel.parallel = 0.5f;
             v.releaseNoiseTravel.Reset(first[0],first[1], e->activeDelaySamples());
             auto old=std::make_unique<Travel>();old->reset(first[0],first[1]);
             auto next=std::make_unique<Travel>();next->reset(273.25f,307.49f);
@@ -103,7 +108,8 @@ struct AcustraEngineTestAccess {
         int maximum=0;
         for(float path:{.010001f,.041667f,.1f,.99f,1.1f,1.5f,2.09999f,31.11f,8190.1f}) {
             auto e=std::make_unique<AcustraEngine>();auto&v=voice(*e);
-            v.releaseNoiseNormal=.8660254f;v.releaseNoiseParallel=.5f;
+            v.releaseNoiseTravel.normal = 0.8660254f;
+            v.releaseNoiseTravel.parallel = 0.5f;
             v.releaseNoiseTravel.Reset(path,path, e->activeDelaySamples());
             for(int n=0;n<8;++n)emit(*e,(n&1?-1.f:1.f)*std::numeric_limits<float>::max()/256.f);
             const int count=drain(*e);maximum=std::max(maximum,count);
@@ -115,7 +121,9 @@ struct AcustraEngineTestAccess {
     }
     static bool copyResetTail() {
         auto e=std::make_unique<AcustraEngine>();auto&v=voice(*e);
-        v.releaseNoiseNormal=.8660254f;v.releaseNoiseParallel=.5f;v.level=.01f;
+        v.releaseNoiseTravel.normal = 0.8660254f;
+        v.releaseNoiseTravel.parallel = 0.5f;
+        v.level = 0.01f;
         v.releaseNoiseTravel.Reset(138.22f,1024.75f, e->activeDelaySamples());
         for(int n=0;n<73;++n){emit(*e,float(std::sin(.23*n)));v.repluckArrivals.process();}
         auto copied=std::make_unique<AcustraEngine>(*e);

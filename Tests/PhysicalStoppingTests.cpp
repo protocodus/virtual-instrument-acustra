@@ -39,7 +39,7 @@ struct AcustraEngineTestAccess
             contact.coupling, contact.memoryGain,
             2.0 * first / (first + second),
             2.0 * (tap.whole + fractional) * engine.loopFundamental(voice) / engine.sampleRate_,
-            voice.releaseNoiseCoefficient, voice.releaseNoiseTouch, voice.releaseNoiseBrush,
+            voice.releaseTouch.coefficient, voice.releaseTouch.amplitude, voice.releaseNoiseBrush,
             voice.releaseNoiseState,
             (*before)[0].delay == voice.loops[0].delay
                 && (*before)[1].delay == voice.loops[1].delay };

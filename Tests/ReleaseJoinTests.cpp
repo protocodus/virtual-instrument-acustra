@@ -85,18 +85,18 @@ void exactMusicalDeadline()
                 expect(!v.keyDown && v.ownerCount == 0 && e->heldString(43, 1) < 0,
                        "key-up retained MIDI ownership" + at);
                 expect(v.releaseJoinPending && v.releaseSeconds == 0.0f
-                           && v.releaseNoiseSamples == 0 && v.returnSamples == 0,
+                           && v.releaseTouch.remaining == 0 && v.returnSamples == 0,
                        "physical damping/noise began before the joining window" + at);
                 expect(v.releaseJoinAnchorSample == offAt
                            && v.releaseJoinWindowSamples == static_cast<std::uint64_t>(endpoint),
                        "1/32-note deadline did not follow the supplied tempo" + at);
                 advance(*e, endpoint + 1, block); // Includes the endpoint sample.
                 expect(v.releaseJoinPending && v.releaseSeconds == 0.0f
-                           && v.releaseNoiseSamples == 0,
+                           && v.releaseTouch.remaining == 0,
                        "inclusive endpoint was damped early" + at);
                 advance(*e, 1, block);
                 expect(!v.releaseJoinPending && v.releaseSeconds > 0.0f
-                           && v.returnSamples > 0 && v.releaseNoiseSamples > 0,
+                           && v.returnSamples > 0 && v.releaseTouch.remaining > 0,
                        "physical release did not begin on the first later sample" + at);
             }
 }
@@ -373,7 +373,7 @@ Stereo queuedPedalStroke(double rate, int releaseVelocity, bool pedalUpBeforePic
         const auto& v = Access::voice(*e);
         expect(v.attackFired && v.lastPluckSample == static_cast<std::uint64_t>(pickAt)
                    && !v.releaseJoinPending && v.releaseSeconds == 0.0f
-                   && v.releaseNoiseSamples == 0,
+                   && v.releaseTouch.remaining == 0,
                "a pedal-held queued stroke released at its pick" + at);
     }
     renderTo(pedalUpAt);
@@ -406,7 +406,7 @@ Stereo queuedPedalStroke(double rate, int releaseVelocity, bool pedalUpBeforePic
                && !v.releaseAfterPluck && !v.pedalReleasedBeforePluck
                && !v.releaseJoinPending && v.releaseSeconds == 0.32f
                && v.releaseVelocity == -1.0f && v.returnSamples > 0
-               && v.releaseNoiseSamples > 0,
+               && v.releaseTouch.remaining > 0,
            "queued pedal-up did not start the nominal immediate damping contact" + at);
     renderTo(length);
     expect(std::any_of(audio[0].begin(), audio[0].end(), [](float x) { return x != 0.0f; }),
