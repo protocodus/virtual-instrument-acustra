@@ -111,8 +111,7 @@ struct AcustraEngineTestAccess
     }
     // Leaves only B's own modes in the tuning table, at full level (each
     // mode's blended residues over its `shares` entry): the bridge B+D would
-    // play with this build's Q. The table is a cache keyed on its inputs, so
-    // it stays.
+    // play with this build's Q. The table stays until the next bank rebuild.
     static void keepOwnBridgeOnly(AcustraEngine& e, const std::vector<float>& shares)
     {
         const auto& cached = e.bridgeMobilityTable();
