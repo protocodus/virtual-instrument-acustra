@@ -5,6 +5,16 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-13 — Microphone balance and Jumbo Steel Pick, 1.9.78
+
+The owner selected **C** for main. A was 1.9.77. B bounded the three
+overlapping microphone corrections. C kept B and added more player
+contact damping of upper plate modes, plus a softer Touch and slightly
+older strings on Jumbo Steel Pick. The 24-second stereo comparisons
+used the same performance and matched whole-file RMS. The
+[measurements](validation/microphone-octaves-2026-12-13.md) cover the
+remaining resonances and fret-to-fret level differences.
+
 ## 2026-12-08 — Pick construction loudness recalibration after PluckRelease, 1.9.76
 
 **What was measured.** Auditing `1.9.75` (`5ca23a8`) with
