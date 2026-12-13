@@ -79,10 +79,10 @@ of the under-saddle piezo beneath them and a small room around them.
 ## Factory presets
 
 The host's program or preset menu lists eight factory presets, the same
-sounds as the Rack Extension's factory patches. A preset sets the guitar,
-player and capture controls; it turns Sustain off and leaves CHORDS as it
-is, since that changes the plug-in's latency. The standalone app has no
-preset menu.
+settings as the Rack Extension's factory patches. A preset sets the guitar,
+player and capture controls, turns Sustain off and returns the piezo blend
+to NORMAL. FINGERS and CHORDS keep their current settings so the plug-in
+latency stays the same. The standalone app has no preset menu.
 
 | Preset | Guitar | Tuning | Playing | Capture |
 | --- | --- | --- | --- | --- |
@@ -102,8 +102,9 @@ Extension these are its Bridge Hand and Bend Range knobs.
 
 ## The panel
 
-The host can automate every knob and switch except FINGERS, CHORDS and PANIC. The
-window can be resized from its corner and keeps its proportions.
+The host can automate the sound controls, including **Invert Piezo Blend**.
+FINGERS, CHORDS, PANIC and the panel view are manual controls. Drag a corner
+to resize the window while keeping its proportions.
 
 **Top bar**
 
@@ -166,6 +167,15 @@ and separate from the Mute control's damping of the strings.
 - **Room** (10 %): a small studio's reflections around the microphones; 0
   is dry once the room has rung out; the piezo never hears it.
 - **Output** (0 dB): final level, -24 to +6 dB.
+
+**Rear panel**
+
+Click **BACK** to see the pickup routing. If adding Piezo makes the low
+notes sound hollow, play the same chord while toggling **INVERT**. Keep
+the position that gives the chord more body. This reverses only the
+pickup mixed into the microphones. With Piezo at zero there is no blend
+to change. Piezo-only capture and the separate Piezo output keep their
+polarity. Click **FRONT** to return.
 
 **Strings display**: the six strings, the highest at the top. Filled
 markers are held frets, outlined markers released notes, and blue-green
