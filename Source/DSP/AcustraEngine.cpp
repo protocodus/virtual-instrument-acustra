@@ -6222,14 +6222,8 @@ void AcustraEngine::retainRepluckArrivals(Voice& voice) noexcept
         }
         if (voice.legatoContactSamples > 0 || voice.legatoContactTravel.active)
         {
-            float source = 0.0f;
-            if (voice.legatoContactSamples > 0)
-            {
-                source = voice.legatoContactAmplitude
-                    * voice.legatoContactPulse[static_cast<std::size_t>(voice.legatoContactAge)];
-                if (++voice.legatoContactAge > voice.legatoContactSamples)
-                    voice.legatoContactSamples = 0;
-            }
+            const float source = voice.legatoPulse().Next(
+                voice.legatoContactAmplitude);
             const auto paths = voice.legatoContactTravel.process(source);
             if (voice.legatoParallelGain == 0.0f)
                 normal += split * (paths[0] - paths[1]);
@@ -8000,90 +7994,16 @@ bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
     const float displacement = voice.loops[0].displacementAt(contactPosition);
     double slopeEnergy = 0.0;
     for (const auto& loop : voice.loops)
-    {
-        const int length = std::clamp(static_cast<int>(
-            math::Round(loop.currentDelay)), 8, activeDelaySamples() - 3);
-        float previous = loop.delay[static_cast<std::size_t>(
-            wrapDelayIndex(loop.writeIndex - length))];
-        for (int age = length - 1; age >= 0; --age)
-        {
-            const float current = loop.delay[static_cast<std::size_t>(
-                wrapDelayIndex(loop.writeIndex - age))];
-            const double difference = static_cast<double>(current) - previous;
-            slopeEnergy += difference * difference;
-            previous = current;
-        }
-    }
+        slopeEnergy = filters::AddContactSlopeEnergy(
+            loop.delay, loop.writeIndex, loop.currentDelay, slopeEnergy);
     const float period = voice.loops[0].currentDelay;
-    voice.legatoContactSamples = std::clamp(static_cast<int>(
-        (hammer ? 0.002 : 0.003) * sampleRate_), 4,
-        static_cast<int>(voice.legatoContactPulse.size()) - 1);
-    voice.legatoContactAge = 0;
-    // A little skin/fret friction accompanies the smooth contact, especially
-    // on wound strings and longer finger movements. This is an authored
-    // listening map, not a measured contact-force fit. Its independent draws
-    // cannot change the picking/release streams or ordinary overlapping MIDI.
-    // Windowed 0.9--5 kHz noise starts/ends at rest. Orthogonalise its sampled
-    // slope against the smooth pulse, then give it a small part of the shared
-    // residual-plus-external work budget. Friction adds no unbounded energy.
-    auto& pulse = voice.legatoContactPulse;
-    std::array<float, maximumLegatoContactSamples + 1> smoothPulse {};
-    pulse[0] = 0.0f;
-    const double high = 1.0 - math::Exp(-2.0 * piDouble
-        * std::min(5000.0, 0.4 * sampleRate_) / sampleRate_);
-    const double low = 1.0 - math::Exp(-2.0 * piDouble * 900.0 / sampleRate_);
-    double highState = 0.0, lowState = 0.0;
-    double smoothNorm = 0.0, cross = 0.0;
-    double previousSmooth = 0.0, previousNoise = 0.0;
-    for (int age = 1; age <= voice.legatoContactSamples; ++age)
-    {
-        const double time = static_cast<double>(age) / voice.legatoContactSamples;
-        // A pull-off first loads sideways, then releases over the final third.
-        // This bounded asymmetric profile is authored, not a measured finger
-        // trajectory. Sin-squared joins preserve zero value and slope at rest.
-        const double phase = pullRelease
-            ? piDouble * (time < 2.0 / 3.0 ? 0.75 * time : 1.5 * time - 0.5)
-            : piDouble * age / voice.legatoContactSamples;
-        smoothPulse[static_cast<std::size_t>(age)] = age == voice.legatoContactSamples ? 0.0f
-            : static_cast<float>(math::Sin(phase) * math::Sin(phase));
-        const double smooth = smoothPulse[static_cast<std::size_t>(age)];
-        const double white = math::SignedXorShift32(voice.legatoFrictionState);
-        highState += high * (white - highState);
-        lowState += low * (white - lowState);
-        pulse[static_cast<std::size_t>(age)] = static_cast<float>(
-            smooth * (highState - lowState));
-        const double noise = pulse[static_cast<std::size_t>(age)];
-        const double ds = smooth - previousSmooth;
-        smoothNorm += ds * ds;
-        cross += ds * (noise - previousNoise);
-        previousSmooth = smooth; previousNoise = noise;
-    }
-    const double projection = cross / smoothNorm;
-    double noiseNorm = 0.0;
-    previousNoise = 0.0;
-    for (int age = 1; age <= voice.legatoContactSamples; ++age)
-    {
-        const double smooth = smoothPulse[static_cast<std::size_t>(age)];
-        auto& noise = pulse[static_cast<std::size_t>(age)];
-        noise = static_cast<float>(noise - projection * smooth);
-        const double difference = noise - previousNoise;
-        noiseNorm += difference * difference;
-        previousNoise = noise;
-    }
+    // Keep the authored friction share and the independent random stream
+    // with this string. The contact splits the available work in slope space.
     const double distance = math::Sqrt(math::Abs(targetMidiNote - sourceMidiNote) / 12.0);
     const double frictionShare = (string < 4 ? 0.12 : 0.05) * (0.5 + 0.5 * distance);
-    const double frictionGain = noiseNorm > 0.0 ? math::Sqrt(
-        frictionShare * smoothNorm / ((1.0 - frictionShare) * noiseNorm)) : 0.0;
-    double norm = 0.0, previous = 0.0;
-    for (int age = 1; age <= voice.legatoContactSamples; ++age)
-    {
-        const double smooth = smoothPulse[static_cast<std::size_t>(age)];
-        auto& value = pulse[static_cast<std::size_t>(age)];
-        value = static_cast<float>(smooth + frictionGain * value);
-        const double difference = value - previous;
-        norm += difference * difference;
-        previous = value;
-    }
+    const double norm = voice.legatoPulse().Prepare(sampleRate_,
+        static_cast<int>((hammer ? 0.002 : 0.003) * sampleRate_), pullRelease,
+        frictionShare, voice.legatoFrictionState);
     const float velocity = clamp(fingerVelocity, 0.0f, 1.0f);
     double work = 0.0;
     // Use physical flight time for new work, independent of the loop filter's
@@ -11291,14 +11211,8 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
             }
             if (voice.legatoContactSamples > 0 || voice.legatoContactTravel.active)
             {
-                float contact = 0.0f;
-                if (voice.legatoContactSamples > 0)
-                {
-                    contact = voice.legatoContactAmplitude
-                        * voice.legatoContactPulse[static_cast<std::size_t>(voice.legatoContactAge)];
-                    if (++voice.legatoContactAge > voice.legatoContactSamples)
-                        voice.legatoContactSamples = 0;
-                }
+                const float contact = voice.legatoPulse().Next(
+                    voice.legatoContactAmplitude);
                 const auto paths = voice.legatoContactTravel.process(contact);
                 constexpr float equalEnergySplit = 0.7071067811865475f;
                 const float local = equalEnergySplit * (paths[0] - paths[1]);
@@ -11377,14 +11291,8 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 }
                 if (voice.tailLegatoContactSamples > 0 || voice.tailLegatoContactTravel.active)
                 {
-                    float contact = 0.0f;
-                    if (voice.tailLegatoContactSamples > 0)
-                    {
-                        contact = voice.tailLegatoContactAmplitude
-                            * voice.tailLegatoContactPulse[static_cast<std::size_t>(voice.tailLegatoContactAge)];
-                        if (++voice.tailLegatoContactAge > voice.tailLegatoContactSamples)
-                            voice.tailLegatoContactSamples = 0;
-                    }
+                    const float contact = voice.tailLegatoPulse().Next(
+                        voice.tailLegatoContactAmplitude);
                     const auto paths = voice.tailLegatoContactTravel.process(contact);
                     constexpr float equalEnergySplit = 0.7071067811865475f;
                     if (voice.tailLegatoParallelGain == 0.0f)
