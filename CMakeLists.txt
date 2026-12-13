@@ -528,8 +528,14 @@ if(BUILD_TESTING)
         target_compile_options(AcustraOutputBusTests PRIVATE
             -Wall -Wextra -Wpedantic)
     endif()
-    acustra_add_suite(Acustra.OutputBuses AcustraOutputBusTests)
+    acustra_add_suite(Acustra.OutputBuses AcustraOutputBusTests --contracts-only)
     set_tests_properties(Acustra.OutputBuses PROPERTIES TIMEOUT 600)
+    # The relative cost of requesting Piezo is a wall-clock measurement.
+    # Run it under the same conditions as the engine CPU budget.
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT ACUSTRA_ENABLE_SANITIZERS AND NOT ACUSTRA_BUILD_FUZZER)
+        acustra_add_suite(Acustra.OutputBusPerformance AcustraOutputBusTests --performance-only)
+        set_tests_properties(Acustra.OutputBusPerformance PROPERTIES LABELS perf RUN_SERIAL TRUE TIMEOUT 60)
+    endif()
 
     add_executable(AcustraPiezoPolarityTests Tests/PiezoPolarityTests.cpp)
     target_link_libraries(AcustraPiezoPolarityTests PRIVATE AcustraDSP)
