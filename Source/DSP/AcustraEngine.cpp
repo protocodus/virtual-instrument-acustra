@@ -2289,16 +2289,10 @@ void AcustraEngine::StringLoop::reset() noexcept
     readDelayValid = false;
     broadLossFilter.reset();
     lossFilter.reset();
-    bendingLossX1 = 0.0f;
-    bendingLossX2 = 0.0f;
-    bendingLossY1 = 0.0f;
-    bendingLossY2 = 0.0f;
+    bendingLossState.Reset();
     bendingLossSeed = false;
     firstPeriodSamples = 0;
-    constantLossX1 = 0.0f;
-    constantLossX2 = 0.0f;
-    constantLossY1 = 0.0f;
-    constantLossY2 = 0.0f;
+    constantLossState.Reset();
     constantLossSeed = false;
     dispersion.Reset();
     secondDispersion.Reset();
@@ -2344,8 +2338,8 @@ void AcustraEngine::StringLoop::settle() noexcept
     allpassY1 = allpassY2 = 0.0f;
     broadLossFilter.reset();
     lossFilter.reset();
-    bendingLossX1 = bendingLossX2 = bendingLossY1 = bendingLossY2 = 0.0f;
-    constantLossX1 = constantLossX2 = constantLossY1 = constantLossY2 = 0.0f;
+    bendingLossState.Reset();
+    constantLossState.Reset();
     dispersion.Reset();
     secondDispersion.Reset();
     for (auto& section : upperDispersion)
@@ -2766,53 +2760,24 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::StringLoop::advance(float delaySmooth
     {
         if (bendingLossSeed)
         {
-            // The section's rest state for the wave it meets: a held input,
-            // no difference, nothing taken from it.
-            bendingLossX1 = reflected;
-            bendingLossX2 = bendingLossY1 = bendingLossY2 = 0.0f;
+            bendingLossState.Reset(reflected);
             bendingLossSeed = false;
         }
-        // g / A(z) as 1 - (1 - z^-1)(g0 - a2 z^-1) / A(z), g0 = 1 - g: the
-        // same section, whose gain at DC is exactly one whatever the float
-        // rounding of g = 1 + a1 + a2. At the highest host rates its poles
-        // close on z = 1 and g falls under 0.01, where rounding the sum alone
-        // put the direct form's gain at DC 4e-6 above one at 768 kHz.
-        const double difference = reflected - bendingLossX1;
-        const double taken = firstPeriod
-            ? -(firstA1 + firstA2) * difference - firstA2 * bendingLossX2
-                - firstA1 * bendingLossY1 - firstA2 * bendingLossY2
-            : (1.0f - bendingLossGain) * difference
-                - bendingLossA2 * bendingLossX2
-                - bendingLossA1 * bendingLossY1 - bendingLossA2 * bendingLossY2;
-        bendingLossX1 = reflected;
-        bendingLossX2 = difference;
-        bendingLossY2 = bendingLossY1;
-        bendingLossY1 = taken;
-        reflected -= taken;
+        reflected -= firstPeriod
+            ? bendingLossState.Take(reflected, -(firstA1 + firstA2), -firstA2, firstA1, firstA2)
+            : bendingLossState.Take(reflected, 1.0f - bendingLossGain, -bendingLossA2,
+                                    bendingLossA1, bendingLossA2);
     }
     if (constantLossActive)
     {
         if (constantLossSeed)
         {
-            // The section's rest state for the wave it meets: a held input,
-            // no difference, nothing taken from it.
-            constantLossX1 = reflected;
-            constantLossX2 = constantLossY1 = constantLossY2 = 0.0f;
+            constantLossState.Reset(reflected);
             constantLossSeed = false;
         }
-        // H = 1 - (1 - z^-1)(g0 + g1 z^-1) / A(z) (constantLossSection): the
-        // part taken from the wave is driven by its first difference, so the
-        // section passes DC exactly whatever the coefficients' rounding.
-        const double difference = reflected - constantLossX1;
-        const double taken = (1.0f - constantLossGain) * difference
-            + (constantLossN2 - constantLossA2) * constantLossX2
-            - constantLossA1 * constantLossY1 - constantLossA2 * constantLossY2;
-        constantLossX1 = reflected;
-        constantLossX2 = difference;
-        constantLossY2 = constantLossY1;
-        constantLossY1 = taken;
-        // Over the first period, the part travelled of what the section
-        // takes (firstPeriodBendingLoss).
+        const double taken = constantLossState.Take(reflected, 1.0f - constantLossGain,
+            constantLossN2 - constantLossA2, constantLossA1, constantLossA2);
+        // Apply only the travelled fraction of the loss on the first pass.
         reflected -= firstPeriod ? part * taken : taken;
     }
     reflected = dispersion.Process(reflected, dispersionA1, dispersionA2);
@@ -2903,48 +2868,20 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::StringLoop::advancePair(
 
         if (normal.bendingLossActive)
         {
-            const Double2 bx1 = Double2::Of(normal.bendingLossX1, parallel.bendingLossX1);
-            const Double2 bx2 = Double2::Of(normal.bendingLossX2, parallel.bendingLossX2);
-            const Double2 by1 = Double2::Of(normal.bendingLossY1, parallel.bendingLossY1);
-            const Double2 by2 = Double2::Of(normal.bendingLossY2, parallel.bendingLossY2);
-            const Double2 difference = reflected - bx1;
-            const Double2 a1 = Double2::Splat(normal.bendingLossA1);
-            const Double2 a2 = Double2::Splat(normal.bendingLossA2);
-            Double2 taken = difference * Double2::Splat(1.0f - normal.bendingLossGain);
-            taken = math::MulSub(taken, bx2, a2);
-            taken = math::MulSub(taken, by1, a1);
-            taken = math::MulSub(taken, by2, a2);
-            normal.bendingLossX1 = reflected[0];
-            parallel.bendingLossX1 = reflected[1];
-            normal.bendingLossX2 = difference[0];
-            parallel.bendingLossX2 = difference[1];
-            normal.bendingLossY2 = by1[0];
-            parallel.bendingLossY2 = by1[1];
-            normal.bendingLossY1 = taken[0];
-            parallel.bendingLossY1 = taken[1];
-            reflected -= taken;
+            const auto c0 = Double2::Splat(1.0f - normal.bendingLossGain);
+            const auto a1 = Double2::Splat(normal.bendingLossA1);
+            const auto a2 = Double2::Splat(normal.bendingLossA2);
+            reflected -= filters::UnitDcState::TakePair(normal.bendingLossState, parallel.bendingLossState,
+                                                        reflected, c0, -a2, a1, a2);
         }
         if (normal.constantLossActive)
         {
-            const Double2 cx1 = Double2::Of(normal.constantLossX1, parallel.constantLossX1);
-            const Double2 cx2 = Double2::Of(normal.constantLossX2, parallel.constantLossX2);
-            const Double2 cy1 = Double2::Of(normal.constantLossY1, parallel.constantLossY1);
-            const Double2 cy2 = Double2::Of(normal.constantLossY2, parallel.constantLossY2);
-            const Double2 difference = reflected - cx1;
-            Double2 taken = difference * Double2::Splat(1.0f - normal.constantLossGain);
-            taken = math::MulAdd(taken, cx2,
-                                 Double2::Splat(normal.constantLossN2 - normal.constantLossA2));
-            taken = math::MulSub(taken, cy1, Double2::Splat(normal.constantLossA1));
-            taken = math::MulSub(taken, cy2, Double2::Splat(normal.constantLossA2));
-            normal.constantLossX1 = reflected[0];
-            parallel.constantLossX1 = reflected[1];
-            normal.constantLossX2 = difference[0];
-            parallel.constantLossX2 = difference[1];
-            normal.constantLossY2 = cy1[0];
-            parallel.constantLossY2 = cy1[1];
-            normal.constantLossY1 = taken[0];
-            parallel.constantLossY1 = taken[1];
-            reflected -= taken;
+            const auto c0 = Double2::Splat(1.0f - normal.constantLossGain);
+            const auto c1 = Double2::Splat(normal.constantLossN2 - normal.constantLossA2);
+            const auto a1 = Double2::Splat(normal.constantLossA1);
+            const auto a2 = Double2::Splat(normal.constantLossA2);
+            reflected -= filters::UnitDcState::TakePair(normal.constantLossState, parallel.constantLossState,
+                                                        reflected, c0, c1, a1, a2);
         }
         reflected = allpass(normal.dispersion, parallel.dispersion, reflected,
                             normal.dispersionA1, normal.dispersionA2);
