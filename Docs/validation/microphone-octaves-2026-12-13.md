@@ -11,6 +11,9 @@ Partial cancellation in that average inflated the estimated correction
 near 1 kHz. Real microphones, bodies and playing styles differ. This is
 a measured balance adjustment, with listening preference still open.
 
+The comparisons through the fretboard check isolate the microphone change
+at `5489e17`. The last section measures the subsequent body and preset changes.
+
 ## Isolating the cause
 
 On 1.9.77, Parlor Steel Fingerstyle's D♯5 on the high E string had its
@@ -103,3 +106,32 @@ The body still has its own resonances and cancellation. The RMS level
 deviation from the mean of the available two frets each side changed
 from 2.73 to 2.77 dB. The gain here is in overtone balance. The sweep
 does not establish that every listener will prefer the result.
+
+## Body damping and Jumbo Steel Pick
+
+The second pass gives the existing player contact loss greater weight
+toward the upper plate modes. The same factor reaches both the mechanical
+bridge and its radiation modes. Unlike the microphone change alone, this
+can also change the pickup signal. The smooth fourth-order transition at
+400 Hz leaves the low air mode nearly untouched. The extra participation
+approaches 1.5 times the original loss, on top of the original contact.
+Twice that increase put the palm-muted Pick outside its released midrange
+window. The constants describe a voicing choice rather than a measured
+player. No correction depends on a particular fret or note.
+
+With the same 48 kHz protocol, the RMS deviation of each sustained note
+from its available two neighbours on each side changed as follows.
+
+| Sweep | Before | After |
+| --- | ---: | ---: |
+| Mahogany Finger, all shapes, 504 notes | 2.98 dB | 2.92 dB |
+| Mahogany Thumb, all shapes, 504 notes | 3.24 dB | 3.18 dB |
+| Spruce Jumbo Pick, 126 notes | 1.83 dB | 1.80 dB |
+
+Jumbo Steel Pick keeps its hand position. Touch moves from 72% to 64%
+and String Age from 8% to 12%. Over its 58 notes from MIDI 64 up, the
+mean share of power above 3.5 kHz fell from −10.5 to −11.3 dB in the
+20–130 ms attack and from −20.8 to −22.9 dB during the sustain.
+The worst sustained octave excess fell from +12.67 to +11.77 dB.
+Ten tails above +6 dB became eight. This is a modest improvement.
+The strongest octave on Jumbo Mahogany Finger went up by 0.59 dB.

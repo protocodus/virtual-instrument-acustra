@@ -43,9 +43,11 @@ long per-version notes are in the
 
 - Three overlapping corrections made high notes sound metallic, especially
   when a body resonance favoured the octave. Both microphone captures now
-  use a gentler contour. The default phrase stays within 0.02 LU of its
-  previous level. String tuning, decay, the dedicated pickup and saved
-  controls are unchanged. See the [fretboard and recording comparisons](Docs/validation/microphone-octaves-2026-12-13.md).
+  use a gentler contour. The contour alone leaves the pickup unchanged.
+- Playing posture now damps the upper plate resonances a little more,
+  including at the bridge. Jumbo Steel Pick uses a softer touch and
+  slightly older strings. Existing saved controls keep their values.
+  See the [fretboard and recording comparisons](Docs/validation/microphone-octaves-2026-12-13.md).
 
 ### 1.9.77 — 2026-12-08 — Difference-form Thiran fractional delay and AVX2 body-state determinism
 
