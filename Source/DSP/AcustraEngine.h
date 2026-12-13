@@ -1486,6 +1486,18 @@ private:
         // The arrival queue owns the integer flight times of released
         // packets, so the two allpasses only need the last two inputs.
         protocodus::dsp::filters::ThiranFractionalPair releaseNoiseTravel {};
+
+        auto legatoPulse() noexcept
+        {
+            return protocodus::dsp::filters::LegatoPulse(
+                legatoContactPulse, legatoContactAge, legatoContactSamples);
+        }
+
+        auto tailLegatoPulse() noexcept
+        {
+            return protocodus::dsp::filters::LegatoPulse(
+                tailLegatoContactPulse, tailLegatoContactAge, tailLegatoContactSamples);
+        }
     };
 
     struct BodyOutput
