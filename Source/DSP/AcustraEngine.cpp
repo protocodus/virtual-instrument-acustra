@@ -36,6 +36,7 @@
 #include "ProtocodusDSP/Math/NoiseCurve.h"
 #include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Math/Simd.h"
+#include "ProtocodusDSP/Modal/Radiation.h"
 #include "ProtocodusDSP/Modal/StringBody.h"
 #include "ProtocodusDSP/Pickups/GaussianAperture.h"
 #include "ProtocodusDSP/Pickups/PickBendingProfile.h"
@@ -308,13 +309,9 @@ const BodyGeometry& targetBodyFor(BodyShape shape) noexcept
     return steelStringBodies[static_cast<std::size_t>(shape)];
 }
 
-// The statistical continuation of the radiation above a measured bank's
-// fitted band (configureBody): a 1/16-octave grid at unit modal overlap
-// (Q = 1/(2^(1/16) - 1), 22.6), to 18 kHz, at -6 dB per octave.
-constexpr float radiationContinuationStepsPerOctave = 16.0f;
-constexpr float radiationContinuationTopHz = 18000.0f;
+// The measured band's high-frequency continuation follows the plate
+// mass law, with the density and spacing set by ContinueRadiation.
 constexpr float radiationContinuationDbPerOctave = -6.0f;
-// Its slots: AcustraEngine::radiationContinuationSlots.
 
 struct WoodSpec
 {
@@ -3866,150 +3863,15 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
                   index == 1 ? 2 : (index == 2 ? 3 : -1), asMeasured, asMeasured);
     }
     const int measuredCount = slot;
-    // The measured banks stop where their fit stopped (10 kHz before the
-    // anchor's x0.900 and the Shape's plate factor: 8.1 kHz on the Jumbo,
-    // 11.7 on the Parlor), and above their last mode the radiation fell
-    // 20-40 dB in a third of an octave. A plate's modal density is constant
-    // in frequency and its high modes overlap, so above the fitted band the
-    // radiation is continued statistically: modes on a 1/16-octave grid at
-    // unit modal overlap, each residue carrying the power density the bank's
-    // own top octave has (per microphone and per input, force and moment),
-    // with a deterministic pseudo-random phase, since the fitted high modes'
-    // phases are uncorrelated, falling at the bridge's mass law (-6 dB per
-    // octave) from the band's edge. Passive and linear like the rest of the
-    // bank. Every construction and rate keeps the band below its top as it
-    // was; above it (up to 18 kHz or 0.45 fs) about 10-19 modes are added.
-    {
-        const float rate = static_cast<float>(sampleRate);
-        float top = 0.0f;
-        for (int index = 0; index < ownCount; ++index)
+    // Estimate the top octave from this bank alone, excluding the joint
+    // modes. Keep the calibrated pole angle, phase and tilt precision.
+    slot = modal::ContinueRadiation<float, double>(configuration.modes, ownCount,
+        measuredCount, radiationContinuationSlots, static_cast<float>(sampleRate),
+        [](float frequency, float top) noexcept
         {
-            const auto& mode = configuration.modes[static_cast<std::size_t>(index)];
-            if (mode.poleImaginary == 0.0f)
-                continue;
-            top = std::max(top, math::Atan2(mode.poleImaginary, mode.poleReal)
-                * rate / twoPi);
-        }
-        // Power density of each residue set over the top octave, from the
-        // bank's own response there (the fitted modes overlap with partly
-        // cancelling residues, so their energies do not add).
-        std::array<double, 8> density {};
-        int referenceCount = 0;
-        for (int index = 0; index < ownCount && top > 0.0f; ++index)
-        {
-            const auto& mode = configuration.modes[static_cast<std::size_t>(index)];
-            if (mode.poleImaginary != 0.0f
-                && math::Atan2(mode.poleImaginary, mode.poleReal) * rate / twoPi
-                    >= 0.5f * top)
-                ++referenceCount;
-        }
-        constexpr int points = 96;
-        for (int point = 0; point < points && referenceCount >= 8; ++point)
-        {
-            const double frequency = 0.5 * top * (1.0 + (point + 0.5) / points);
-            const math::Complex inverseZ = math::Polar(1.0,
-                -math::kTwoPi * frequency / rate);
-            std::array<math::Complex, 4> response {};
-            for (int index = 0; index < ownCount; ++index)
-            {
-                const auto& mode = configuration.modes[static_cast<std::size_t>(index)];
-                if (mode.poleImaginary == 0.0f)
-                    continue;
-                const math::Complex pole(mode.poleReal, mode.poleImaginary);
-                const math::Complex direct = 1.0 / (1.0 - pole * inverseZ);
-                const math::Complex mirror = 1.0 / (1.0 - math::Conj(pole) * inverseZ);
-                const float parts[8] { mode.leftReal, mode.leftImaginary,
-                    mode.rightReal, mode.rightImaginary, mode.leftMomentReal,
-                    mode.leftMomentImaginary, mode.rightMomentReal,
-                    mode.rightMomentImaginary };
-                for (int part = 0; part < 4; ++part)
-                {
-                    const math::Complex residue(parts[2 * part], parts[2 * part + 1]);
-                    response[static_cast<std::size_t>(part)]
-                        += residue * direct + math::Conj(residue) * mirror;
-                }
-            }
-            for (int part = 0; part < 4; ++part)
-                density[static_cast<std::size_t>(part)]
-                    += math::Norm(response[static_cast<std::size_t>(part)]) / points;
-        }
-        // Mean |H|^2 over the octave is energy x rate / bandwidth for
-        // uncorrelated modes: the density per hertz, in energy. The bank's
-        // response is the same at every rate, so the density is taken as its
-        // 48 kHz states would hold it, and every continuation mode is built
-        // at 48 kHz and converted to this rate as the measured modes are
-        // (place): a zero-order-held continuous mode, with the 48 kHz hold's
-        // level. Built at this rate instead, the continuation's phases stood
-        // still while the measured modes' turned with the rate, and their
-        // overlap near the band's edge moved 0.17 dB between 48 and 96 kHz.
-        constexpr float referenceRate = 48000.0f;
-        for (auto& value : density)
-            value *= 0.5 * top / referenceRate;
-        const double referenceWidth = 0.5 * top;
-        const float step = math::Exp2(1.0f / radiationContinuationStepsPerOctave);
-        const float q = 1.0f / (step - 1.0f);
-        const float highest = std::min(radiationContinuationTopHz, 0.45f * rate);
-        const float tilt = radiationContinuationDbPerOctave;
-        std::uint32_t seed = 0x9e3779b9u;
-        const auto random = [&seed] ()
-        {
-            seed = math::XorShift32(seed);
-            return static_cast<float>(seed) * (1.0f / 4294967296.0f);
-        };
-        const int continuationEnd = std::min(slot + radiationContinuationSlots,
-                                             bodyModeCount);
-        for (float frequency = top * step;
-             referenceCount >= 8 && frequency < highest && slot < continuationEnd;
-             frequency *= step)
-        {
-            auto& mode = configuration.modes[static_cast<std::size_t>(slot++)];
-            const float radius = math::Exp(-pi * frequency / (q * rate));
-            const math::Complex pole = math::Polar(static_cast<double>(radius),
-                static_cast<double>(twoPi * frequency / rate));
-            mode.poleReal = static_cast<float>(pole.Real());
-            mode.poleImaginary = static_cast<float>(pole.Imag());
-            const float referenceRadius = math::Exp(-pi * frequency
-                / (q * referenceRate));
-            const math::Complex referencePole = math::Polar(
-                static_cast<double>(referenceRadius),
-                static_cast<double>(twoPi * frequency / referenceRate));
-            const auto holdGain = [frequency] (double at)
-            {
-                const double x = static_cast<double>(pi)
-                    * static_cast<double>(frequency) / at;
-                return math::Sin(x) / x;
-            };
-            const math::Complex rateScale = rate == referenceRate
-                ? math::Complex(1.0, 0.0)
-                : (pole - 1.0) / (referencePole - 1.0)
-                    * (holdGain(referenceRate) / holdGain(rate));
-            // This mode's bandwidth share of the density, as energy.
-            const double spacing = frequency * (step - 1.0f / step) * 0.5;
-            const double level = math::DecibelsToGain(
-                static_cast<double>(tilt) * math::Log2(static_cast<double>(frequency / top)));
-            const double energyToResidue = 1.0
-                - static_cast<double>(referenceRadius) * referenceRadius;
-            float* parts[8] { &mode.leftReal, &mode.leftImaginary,
-                &mode.rightReal, &mode.rightImaginary, &mode.leftMomentReal,
-                &mode.leftMomentImaginary, &mode.rightMomentReal,
-                &mode.rightMomentImaginary };
-            for (int part = 0; part < 4; ++part)
-            {
-                const double magnitude = level * math::Sqrt(
-                    density[static_cast<std::size_t>(part)] / referenceWidth
-                    * spacing * energyToResidue);
-                const float phase = twoPi * random();
-                double s = 0.0, c = 1.0;
-                math::SinCos(static_cast<double>(phase), s, c);
-                const math::Complex residue = math::Complex(
-                    magnitude * c, magnitude * s) * rateScale;
-                *parts[2 * part] = static_cast<float>(residue.Real());
-                *parts[2 * part + 1] = static_cast<float>(residue.Imag());
-            }
-        }
-        while (slot < continuationEnd)
-            configuration.modes[static_cast<std::size_t>(slot++)] = {};
-    }
+            return math::DecibelsToGain(static_cast<double>(radiationContinuationDbPerOctave)
+                * math::Log2(static_cast<double>(frequency / top)));
+        });
     const int count = slot;
     configuration.count = count;
     configuration.ordered = ownCount;
@@ -4089,21 +3951,15 @@ double AcustraEngine::summedMicrophoneMagnitude(const BodyConfiguration& configu
     // summed over the force residues of both microphones.
     const double omega = twoPi * hz / sampleRate;
     const math::Complex inverseZ = math::ExpI(-omega);
-    math::Complex left, right;
+    std::array<math::Complex, 2> response {};
     for (int index = 0; index < configuration.count; ++index)
     {
         const auto& mode = configuration.modes[static_cast<std::size_t>(index)];
         if (mode.poleImaginary == 0.0f)
             continue;
-        const math::Complex pole(mode.poleReal, mode.poleImaginary);
-        const auto direct = 1.0 / (1.0 - pole * inverseZ);
-        const auto mirror = 1.0 / (1.0 - math::Conj(pole) * inverseZ);
-        const math::Complex residueLeft(mode.leftReal, mode.leftImaginary);
-        const math::Complex residueRight(mode.rightReal, mode.rightImaginary);
-        left += residueLeft * direct + math::Conj(residueLeft) * mirror;
-        right += residueRight * direct + math::Conj(residueRight) * mirror;
+        modal::AccumulateRadiation(mode, inverseZ, response);
     }
-    return 0.5 * math::Abs(left + right);
+    return 0.5 * math::Abs(response[0] + response[1]);
 }
 
 void AcustraEngine::locateMidBand(BodyConfiguration& configuration, double sampleRate) noexcept
