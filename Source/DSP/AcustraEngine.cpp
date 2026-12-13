@@ -5029,20 +5029,6 @@ float softPluckGain(float velocity, PickingTechnique technique) noexcept
     return base * (1.0f - remaining * lightStroke);
 }
 
-float xorshiftNoise(std::uint32_t& state) noexcept
-{
-    state = math::XorShift32(state);
-    state = state == 0 ? 0x6d2b79f5u : state;
-    return static_cast<float>(static_cast<std::int32_t>(state))
-         / static_cast<float>(std::numeric_limits<std::int32_t>::max());
-}
-
-// A unit-variance draw bounded at +-3: three uniforms on [-1, 1] summed.
-float gestureNormal(std::uint32_t& state) noexcept
-{
-    return xorshiftNoise(state) + xorshiftNoise(state) + xorshiftNoise(state);
-}
-
 // No two shifts of a hand are alike. A player presses a sliding finger
 // lightly or firmly, lets it barely brush or drag, and moves faster or
 // slower from one shift to the next; the friction also wanders along one
@@ -5066,13 +5052,13 @@ float unitPowerGain(float spreadDb, float draw) noexcept
 
 float shiftPressureGain(std::uint32_t& state) noexcept
 {
-    return unitPowerGain(shiftPressureSpreadDb, gestureNormal(state));
+    return unitPowerGain(shiftPressureSpreadDb, math::SignedXorShift32Sum3(state));
 }
 } // namespace
 
 float AcustraEngine::nextNoise(Voice& voice) noexcept
 {
-    return xorshiftNoise(voice.randomState);
+    return math::SignedXorShift32(voice.randomState);
 }
 
 // A contact's own pitch offset (see frettingPitchHalfWidthCents): a fretted
@@ -5082,7 +5068,7 @@ float AcustraEngine::frettingPitchCents(Voice& voice, int midiNote) noexcept
 {
     if (!performanceRealism_.frettingPitch)
         return 0.0f;
-    const float draw = xorshiftNoise(voice.frettingPitchState);
+    const float draw = math::SignedXorShift32(voice.frettingPitchState);
     return (midiNote > voice.openMidi && voice.harmonic == 1
         ? frettingPitchHalfWidthCents : openPitchHalfWidthCents) * draw;
 }
@@ -5136,7 +5122,7 @@ void AcustraEngine::beginStrum(int strokeSpanSamples,
     // fitted to). Drawn from the engine's own generator, not any one
     // voice's, so it is one shared value applied to every string of this
     // stroke regardless of which voice noteOn happens to land it on.
-    const float speedDraw = xorshiftNoise(strumRandomState_);
+    const float speedDraw = math::SignedXorShift32(strumRandomState_);
     // A firmer shared stroke is faster. Its residual timing still varies;
     // the convex blend never exceeds the existing traversal bounds.
     const float speedVariation = strumGesture_.active
@@ -5412,7 +5398,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             // which random hand residual a later otherwise identical
             // contact receives.
             const double drawGain = math::Exp(halfWidth
-                * xorshiftNoise(voice.pluckForceState)) * halfWidth
+                * math::SignedXorShift32(voice.pluckForceState)) * halfWidth
                 / math::Sinh(halfWidth);
             voice.pluckForceGain = static_cast<float>(1.0 + weight * (drawGain - 1.0));
         }
@@ -8061,7 +8047,7 @@ bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
         smoothPulse[static_cast<std::size_t>(age)] = age == voice.legatoContactSamples ? 0.0f
             : static_cast<float>(math::Sin(phase) * math::Sin(phase));
         const double smooth = smoothPulse[static_cast<std::size_t>(age)];
-        const double white = xorshiftNoise(voice.legatoFrictionState);
+        const double white = math::SignedXorShift32(voice.legatoFrictionState);
         highState += high * (white - highState);
         lowState += low * (white - lowState);
         pulse[static_cast<std::size_t>(age)] = static_cast<float>(
@@ -8154,7 +8140,7 @@ bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
     voice.returnSamples = 0;
     voice.attackPitchCents = 0.0f;
     voice.noteDetuneCents = noteDetuneRangeCents * parameters_.detune
-        * xorshiftNoise(voice.noteDetuneState)
+        * math::SignedXorShift32(voice.noteDetuneState)
         + frettingPitchCents(voice, targetMidiNote);
     // Stop only future picking input. Already emitted waves keep travelling.
     voice.excitationEnvelope = 0.0f;
@@ -8890,7 +8876,7 @@ void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
     // take the control's current value at contact, never when they were queued.
     const float previousDetune = voice.noteDetuneCents;
     voice.noteDetuneCents = noteDetuneRangeCents * parameters_.detune
-        * xorshiftNoise(voice.noteDetuneState)
+        * math::SignedXorShift32(voice.noteDetuneState)
         + frettingPitchCents(voice, voice.midiNote);
     if (repluck || scheduled || voice.noteDetuneCents != previousDetune)
     {
@@ -8991,7 +8977,7 @@ int AcustraEngine::fingerChordOffsetSamples(int rankFromTop, int count) noexcept
     const bool four = count >= 4;
     const auto rank = static_cast<std::size_t>(std::clamp(rankFromTop, 0, four ? 3 : 2));
     const float lagMs = (four ? fourStrings[rank] : threeStrings[rank])
-        + jitterHalfWidthMs * xorshiftNoise(fingerChordRandomState_);
+        + jitterHalfWidthMs * math::SignedXorShift32(fingerChordRandomState_);
     return static_cast<int>(math::Lround(0.001 * static_cast<double>(lagMs) * sampleRate_));
 }
 
@@ -9003,7 +8989,7 @@ int AcustraEngine::fingerPairSeparationSamples() noexcept
     // Mapping a simultaneous MIDI pair to this corpus mixture is authored;
     // it cannot identify whether a recorded pair was meant as a pinch.
     return static_cast<int>(math::Lround(0.022312 * sampleRate_
-        * xorshiftNoise(fingerPairRandomState_)));
+        * math::SignedXorShift32(fingerPairRandomState_)));
 }
 
 float AcustraEngine::strumScatterSamples() noexcept
@@ -9020,7 +9006,7 @@ float AcustraEngine::strumScatterSamples() noexcept
     // string order.
     constexpr double halfWidthSeconds = 0.00753;
     return static_cast<float>(halfWidthSeconds * sampleRate_)
-        * xorshiftNoise(strumScatterRandomState_);
+        * math::SignedXorShift32(strumScatterRandomState_);
 }
 
 float AcustraEngine::strumEdgeGain(int string) const noexcept
@@ -9572,7 +9558,7 @@ void AcustraEngine::startReleaseNoise(Voice& voice, int stringIndex,
     // Keep the earlier contact's attributes while freezing its residue.
     drainReleaseNoiseTravel(voice);
     auto& state = voice.releaseNoiseState;
-    const auto draw = [&state] { return xorshiftNoise(state); };
+    const auto draw = [&state] { return math::SignedXorShift32(state); };
     const float rv = voice.releaseVelocity;
     // MIDI's nominal release velocity, 64, lands as firmly as a key-up that
     // sends none; a slower lift lands softer and a faster one firmer, the
@@ -9846,9 +9832,9 @@ void AcustraEngine::startShiftArrival(Voice& voice) noexcept
     // silences it, so the hand's later draws do not depend on that control.
     auto& state = voice.fretGestureState;
     motion.gesture = motion.arrivalPressure * shiftPressureGain(state);
-    const double pace = math::Exp2(0.5 * static_cast<double>(xorshiftNoise(state)));
+    const double pace = math::Exp2(0.5 * static_cast<double>(math::SignedXorShift32(state)));
     const double settle = arrivalSeconds
-        * math::Exp2(0.5 * static_cast<double>(xorshiftNoise(state)));
+        * math::Exp2(0.5 * static_cast<double>(math::SignedXorShift32(state)));
     motion.wobble = 0.0f;
     if (!(targetParameters_.releaseNoise > 0.0f))
         return;
@@ -9993,8 +9979,8 @@ void AcustraEngine::advanceAnticipation(Voice& voice, int stringIndex) noexcept
         // touch down only near the fret (shiftPressureSpreadDb).
         auto& state = voice.fretGestureState;
         anticipation.gesture = shiftPressureGain(state);
-        const double pace = 0.775 + 0.225 * static_cast<double>(xorshiftNoise(state));
-        const double touch = 0.3 + 0.3 * static_cast<double>(xorshiftNoise(state));
+        const double pace = 0.775 + 0.225 * static_cast<double>(math::SignedXorShift32(state));
+        const double touch = 0.3 + 0.3 * static_cast<double>(math::SignedXorShift32(state));
         const double longest = std::min(shiftSeconds, available) * pace;
         const double distance = math::Abs(from - to);
         const double speed = std::clamp(distance / longest, 0.15, 1.2);
@@ -10150,7 +10136,7 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
             // One-pole lowpass of uniform noise, normalised to unit spread.
             const float rate = twoPi * shiftWanderHz * inverseSampleRate_;
             const float pole = rate / (1.0f + rate);
-            motion.wobble += pole * (xorshiftNoise(voice.fretWanderState) - motion.wobble);
+            motion.wobble += pole * (math::SignedXorShift32(voice.fretWanderState) - motion.wobble);
             const float spread = math::Sqrt(pole / (3.0f * (2.0f - pole)));
             const float wander = clamp(motion.wobble / spread, -3.0f, 3.0f);
             shift = motion.gesture * unitPowerGain(shiftWanderSpreadDb, wander);
@@ -10163,7 +10149,7 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
         const float leakFrequency = clamp(voice.pitchGeometry.value.lossDesignFrequency, 20.0f, 500.0f);
         motion.leak = 1.0f / (1.0f + twoPi * leakFrequency * inverseSampleRate_);
         motion.remaining = static_cast<int>(0.12 * sampleRate_);
-        input = xorshiftNoise(voice.fretMotionNoiseState);
+        input = math::SignedXorShift32(voice.fretMotionNoiseState);
     }
     else if (motion.remaining <= 0)
         return;
@@ -10353,7 +10339,7 @@ float AcustraEngine::renderReleaseNoise(Voice& voice) noexcept
         * (voice.releaseNoiseFall - voice.releaseNoiseRise);
     voice.releaseNoiseFall *= voice.releaseNoiseFallDecay;
     voice.releaseNoiseRise *= voice.releaseNoiseRiseDecay;
-    const float white = xorshiftNoise(voice.releaseNoiseState) * touch;
+    const float white = math::SignedXorShift32(voice.releaseNoiseState) * touch;
     const float a = voice.releaseNoiseCoefficient;
     voice.releaseNoiseStage1 += a * (white - voice.releaseNoiseStage1);
     voice.releaseNoiseStage2 += a * (voice.releaseNoiseStage1
@@ -10365,7 +10351,7 @@ float AcustraEngine::renderReleaseNoise(Voice& voice) noexcept
             * (voice.releaseNoiseBrushFall - voice.releaseNoiseBrushRise);
         voice.releaseNoiseBrushFall *= voice.releaseNoiseBrushFallDecay;
         voice.releaseNoiseBrushRise *= voice.releaseNoiseBrushRiseDecay;
-        const float input = xorshiftNoise(voice.releaseNoiseState) * brush;
+        const float input = math::SignedXorShift32(voice.releaseNoiseState) * brush;
         const auto bands = filters::TptSvfStep(input, voice.releaseNoiseBandA1,
             voice.releaseNoiseBandA2, voice.releaseNoiseBandA3,
             voice.releaseNoiseBand1, voice.releaseNoiseBand2);
@@ -10627,7 +10613,7 @@ float AcustraEngine::renderExcitation(Voice& voice) noexcept
     float excitation = 0.0f;
     if (voice.excitationEnvelope > 1.0e-8f)
     {
-        const float noise = xorshiftNoise(voice.excitationNoiseState)
+        const float noise = math::SignedXorShift32(voice.excitationNoiseState)
             * sqrtSampleRateRatio_;
         const float excitationCoefficient = voice.excitationReleaseCoefficient;
         voice.excitationLowpass += excitationCoefficient
