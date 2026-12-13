@@ -6067,43 +6067,12 @@ void AcustraEngine::retainRepluckArrivals(Voice& voice) noexcept
     // another maximumDelaySamples zero samples drains even float-max input
     // below the double retirement threshold. The explicit finger pulse fits
     // within that bound. Overflow is an asserted invariant, never hidden.
-    int offset = 0;
-    while ((voice.contactTravelEnabled && voice.contactTravel.active)
-        || voice.legatoContactTravel.active
-        || voice.legatoContactSamples > 0)
-    {
-        if (offset >= static_cast<int>(voice.repluckArrivals.wave[0].size()))
-        {
-            voice.repluckArrivals.overflow = true;
-            assert(false && "repluck contact transport exceeded its proven bound");
-            break;
-        }
-        float normal = 0.0f;
-        float parallel = 0.0f;
-        constexpr float split = 0.7071067811865475f;
-        if (voice.contactTravelEnabled && voice.contactTravel.active)
-        {
-            const auto paths = voice.contactTravel.process(0.0f);
-            const float local = split * (paths[0] - paths[1]);
-            normal += 0.76f * local;
-            parallel += voice.excitationParallelGain * local;
-        }
-        if (voice.legatoContactSamples > 0 || voice.legatoContactTravel.active)
-        {
-            const float source = voice.legatoPulse().Next(
-                voice.legatoContactAmplitude);
-            const auto paths = voice.legatoContactTravel.process(source);
-            if (voice.legatoParallelGain == 0.0f)
-                normal += split * (paths[0] - paths[1]);
-            else
-            {
-                const float local = split * (paths[0] - paths[1]);
-                normal += voice.legatoNormalGain * local;
-                parallel += voice.legatoParallelGain * local;
-            }
-        }
-        voice.repluckArrivals.add(offset++, normal, parallel);
-    }
+    if (!filters::RetainRepluckArrivals(voice.repluckArrivals,
+            voice.contactTravelEnabled ? &voice.contactTravel : nullptr,
+            { 0.76f, voice.excitationParallelGain }, voice.legatoContactTravel,
+            voice.legatoPulse(), voice.legatoContactAmplitude,
+            { voice.legatoNormalGain, voice.legatoParallelGain }))
+        assert(false && "repluck contact transport exceeded its proven bound");
 }
 
 void AcustraEngine::captureTail(Voice& voice) noexcept
