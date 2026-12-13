@@ -4285,32 +4285,10 @@ AcustraEngine::bridgeMobilityTable() const noexcept
     auto& table = bridgeMobilityTable_;
     if (table.valid && table.key == key)
         return table;
-    // The terms as bridgePortMobility computed them in its mode loop.
-    const float bilinear = 2.0f * rate;
     const AnchorTransform& anchor = wideSteelAnchorTransform;
     const auto morph = bodyConstructionMorph(detail::measuredSteelBodyModes, anchor,
         anchorBody(), targetBodyFor(configuredBridgeShape_), configuredBridgeMaterial_);
-    table.count = 0;
-    // One mode's terms; `level` multiplies its residues relative to scale.
-    const auto add = [&] (const detail::MeasuredBridgeMode& measured, float level, bool sharedPole)
-    {
-        if (measured.frequency >= (sharedPole ? 0.46f : 0.45f) * rate)
-            return;
-        auto& mode = table.modes[static_cast<std::size_t>(table.count++)];
-        mode.omega = bilinear * math::Tan(
-            pi * measured.frequency / rate);
-        mode.damping = mode.omega / (2.0f * measured.q);
-        if (sharedPole)
-        {
-            const auto prototype = radiationMobilityPrototype(measured.frequency, measured.q, rate);
-            mode.omega = static_cast<float>(prototype.omega);
-            mode.damping = static_cast<float>(prototype.damping);
-        }
-        mode.heave = measured.heave * level;
-        mode.cross = measured.cross * level;
-        mode.rock = measured.rock * level;
-    };
-    table.ordered = 0;
+    table.Begin(scale);
     visitSteelBlendBridge(bridgeShapeA0_, bridgeShapeT1_, bridgeShapePlate_,
         bridgeShapeT1UpperHz_, anchor, morph,
         steelJointMorph(anchor, configuredBridgeShape_, configuredBridgeMaterial_), wood,
@@ -4318,23 +4296,16 @@ AcustraEngine::bridgeMobilityTable() const noexcept
         [&] (const detail::MeasuredBridgeMode&,
              const detail::MeasuredBridgeMode& measured, float level, bool own, bool sharedPole)
         {
-            add(measured, level, sharedPole);
-            // B's own modes come first and keep their evaluation.
-            if (own)
-                table.ordered = table.count;
+            if (measured.frequency >= (sharedPole ? 0.46f : 0.45f) * rate)
+                return;
+            const auto pole = sharedPole
+                ? radiationMobilityPrototype(measured.frequency, measured.q, rate)
+                : table.Prewarp(measured.frequency, measured.q, rate);
+            table.Add(pole, measured.heave * level, measured.cross * level, measured.rock * level, own);
         });
-    table.scale = scale;
-    table.plate = plate.weight > 0.0f;
-    if (table.plate)
-    {
-        // The floor's 48 kHz prototype, as configureBridge builds it.
-        table.plateOmega = 96000.0f * math::Tan(pi * plate.frequency / 48000.0f);
-        table.plateDamping = table.plateOmega / (2.0f * plate.q);
-        // Its heave and rocking residues, at steel level as configureBridge
-        // builds them.
-        table.plateWeight = plate.weight * scale;
-        table.plateRock = table.plateWeight;
-    }
+    // Match configureBridge's fixed 48 kHz prototype for the plate floor.
+    if (plate.weight > 0.0f)
+        table.SetPlate(table.Prewarp(plate.frequency, plate.q, 48000.0f), plate.weight, plate.weight);
     table.key = key;
     table.valid = true;
     return table;
@@ -4343,73 +4314,8 @@ AcustraEngine::bridgeMobilityTable() const noexcept
 AcustraEngine::PortMobility AcustraEngine::bridgePortMobility(
     float frequency, int stringIndex) const noexcept
 {
-    PortMobility result {};
     if (!bridgeCouplingEnabled_ || !(frequency > 0.0f))
-        return result;
-
-    const float rate = static_cast<float>(sampleRate_);
-    const float bilinear = 2.0f * rate;
-    const float digitalOmega = twoPi * frequency / rate;
-    const math::Complex s(
-        0.0, static_cast<double>(bilinear) * math::Tan(0.5 * static_cast<double>(digitalOmega)));
-    // Each string ends at its own point on the saddle, so it sees its own
-    // combination of the heaving and rocking banks, not one shared driving
-    // point.
-    const float arm = saddleLeverArm(stringIndex);
-    math::Complex mobilityHeave {};
-    math::Complex mobilityCross {};
-    math::Complex mobilityRock {};
-    const auto& table = bridgeMobilityTable();
-    // Both are the same numbers for every mode.
-    const math::Complex scaledS = static_cast<double>(table.scale) * s;
-    const math::Complex sSquared = s * s;
-    for (int index = 0; index < table.ordered; ++index)
-    {
-        const auto& mode = table.modes[static_cast<std::size_t>(index)];
-        const double omega = mode.omega;
-        const double damping = mode.damping;
-        const math::Complex shape = scaledS / (sSquared + 2.0 * damping * s + omega * omega);
-        mobilityHeave += static_cast<double>(mode.heave) * shape;
-        mobilityCross += static_cast<double>(mode.cross) * shape;
-        mobilityRock += static_cast<double>(mode.rock) * shape;
-    }
-    if (table.ordered < table.count)
-    {
-        // The same section at s = jw in real arithmetic: j k / (a + j b) with
-        // k = scale w, a = omega^2 - w^2 and b = 2 damping w is
-        // k (b + j a) / (a^2 + b^2), one real division per mode.
-        const double w = s.Imag();
-        const double k = static_cast<double>(table.scale) * w;
-        double heaveRe = 0.0, heaveIm = 0.0, crossRe = 0.0, crossIm = 0.0;
-        double rockRe = 0.0, rockIm = 0.0;
-        for (int index = table.ordered; index < table.count; ++index)
-        {
-            const auto& mode = table.modes[static_cast<std::size_t>(index)];
-            const double a = static_cast<double>(mode.omega) * mode.omega - w * w;
-            const double b = 2.0 * static_cast<double>(mode.damping) * w;
-            const double gain = k / (a * a + b * b);
-            const double re = gain * b;
-            const double im = gain * a;
-            heaveRe += mode.heave * re;
-            heaveIm += mode.heave * im;
-            crossRe += mode.cross * re;
-            crossIm += mode.cross * im;
-            rockRe += mode.rock * re;
-            rockIm += mode.rock * im;
-        }
-        mobilityHeave += math::Complex(heaveRe, heaveIm);
-        mobilityCross += math::Complex(crossRe, crossIm);
-        mobilityRock += math::Complex(rockRe, rockIm);
-    }
-
-    if (table.plate)
-    {
-        const double omega = table.plateOmega;
-        const double damping = table.plateDamping;
-        const math::Complex shape = s / (sSquared + 2.0 * damping * s + omega * omega);
-        mobilityHeave += static_cast<double>(table.plateWeight) * shape;
-        mobilityRock += static_cast<double>(table.plateRock) * shape;
-    }
+        return {};
 
     // The string ends on the measured bridge, read at its own point on the
     // saddle: heave + 2u cross + u^2 rock, with nothing in parallel. A pin
@@ -4424,27 +4330,8 @@ AcustraEngine::PortMobility AcustraEngine::bridgePortMobility(
     // where the body is mass-like, it resonated with the body, so the
     // strings' conductance peaked 2-3 semitones above A0 and 3-5 above T1 at
     // 6 to 34 times the bridge's own (Docs/research/saddle-termination-2026-10-10.md).
-    const math::Complex normalMobility = mobilityHeave + 2.0 * static_cast<double>(arm) * mobilityCross
-                                       + static_cast<double>(arm * arm) * mobilityRock;
-    result.normal = { static_cast<float>(normalMobility.Real()),
-                      static_cast<float>(normalMobility.Imag()) };
-    // The parallel polarisation's port is (h/a) times the rocking
-    // (saddleHeightRatio): its own mobility and its transfer mobility to
-    // this string's normal port. Both are zero where neither a measured mode
-    // nor the plate floor (plateConductanceMode) has a rocking residue.
-    const float eta = saddleHeightRatio();
-    if (eta != 0.0f)
-    {
-        const math::Complex transferMobility = -static_cast<double>(eta)
-            * (mobilityCross + static_cast<double>(arm) * mobilityRock);
-        const math::Complex parallelMobility = static_cast<double>(eta * eta) * mobilityRock;
-        result.transfer = { static_cast<float>(transferMobility.Real()),
-                            static_cast<float>(transferMobility.Imag()) };
-        result.parallel = { static_cast<float>(parallelMobility.Real()),
-                            static_cast<float>(parallelMobility.Imag()) };
-    }
-    result.valid = true;
-    return result;
+    return bridgeMobilityTable().Evaluate(frequency, static_cast<float>(sampleRate_),
+                                          saddleLeverArm(stringIndex), saddleHeightRatio());
 }
 
 // Completed intrinsic fits are shared by real voices and the resting-string
