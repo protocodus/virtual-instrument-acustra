@@ -2841,6 +2841,7 @@ void AcustraEngine::prepare(double sampleRate, int)
 #endif
     ++voiceConfigurationGeneration_;
     inverseSampleRate_ = static_cast<float>(1.0 / sampleRate_);
+    fretFrictionRates_ = filters::FretFriction::Rates(sampleRate_);
     sampleRateRatio_ = static_cast<float>(sampleRate_) / 48000.0f;
     referenceSampleRateRatio_ = 48000.0f / static_cast<float>(sampleRate_);
     sqrtSampleRateRatio_ = math::Sqrt(sampleRateRatio_);
@@ -5040,20 +5041,6 @@ float softPluckGain(float velocity, PickingTechnique technique) noexcept
 // measurement of fretting-hand pressure during shifts is available here.
 constexpr float shiftPressureSpreadDb = 5.0f;
 constexpr float shiftWanderSpreadDb = 3.0f;
-constexpr float shiftWanderHz = 12.0f;
-
-// A log-normal force gain of the given spread whose mean power is one, so
-// the spread varies shifts about the authored level without raising it.
-float unitPowerGain(float spreadDb, float draw) noexcept
-{
-    const float k = spreadDb * 0.11512925f; // ln(10) / 20
-    return math::Exp(k * draw - k * k);
-}
-
-float shiftPressureGain(std::uint32_t& state) noexcept
-{
-    return unitPowerGain(shiftPressureSpreadDb, math::SignedXorShift32Sum3(state));
-}
 } // namespace
 
 float AcustraEngine::nextNoise(Voice& voice) noexcept
@@ -9751,7 +9738,8 @@ void AcustraEngine::startShiftArrival(Voice& voice) noexcept
     // settling time (shiftPressureSpreadDb), drawn even when Release Noise
     // silences it, so the hand's later draws do not depend on that control.
     auto& state = voice.fretGestureState;
-    motion.gesture = motion.arrivalPressure * shiftPressureGain(state);
+    motion.gesture = motion.arrivalPressure
+        * filters::FretFriction::PressureGain(shiftPressureSpreadDb, state);
     const double pace = math::Exp2(0.5 * static_cast<double>(math::SignedXorShift32(state)));
     const double settle = arrivalSeconds
         * math::Exp2(0.5 * static_cast<double>(math::SignedXorShift32(state)));
@@ -9898,7 +9886,7 @@ void AcustraEngine::advanceAnticipation(Voice& voice, int stringIndex) noexcept
         // finger starts to rub: some shifts brush the whole way, others
         // touch down only near the fret (shiftPressureSpreadDb).
         auto& state = voice.fretGestureState;
-        anticipation.gesture = shiftPressureGain(state);
+        anticipation.gesture = filters::FretFriction::PressureGain(shiftPressureSpreadDb, state);
         const double pace = 0.775 + 0.225 * static_cast<double>(math::SignedXorShift32(state));
         const double touch = 0.3 + 0.3 * static_cast<double>(math::SignedXorShift32(state));
         const double longest = std::min(shiftSeconds, available) * pace;
@@ -9992,8 +9980,7 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
     {
         // Zero remains a source bypass. Packets already in the string's
         // arrival queue continue naturally; they cannot be recalled.
-        motion.low = motion.high = motion.sourceWave = 0.0f;
-        motion.remaining = 0;
+        motion.Stop();
         motion.ridgeLevel = motion.ridgeForce = motion.axialForce = 0.0f;
         motion.axialQ = motion.axialP = {};
         return;
@@ -10003,7 +9990,6 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
         ? frettingContactWeight(static_cast<float>(motion.length), voice.harmonic)
         : 0.0f;
     const bool moving = speed > 0.0f && contact > 0.0f;
-    float input = 0.0f;
     if (moving)
     {
         // Pakarinen/Penttinen/Bank (2007), "Analysis of handling noises on
@@ -10013,21 +9999,8 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
         // release brush's representative spectral progression at an authored
         // 0.5 m/s reference; do not infer winding diameter from fitted EI.
         constexpr std::array<float, 4> referenceCentres { 2000, 2400, 2900, 3500 };
-        const float centre = clamp(referenceCentres[static_cast<std::size_t>(stringIndex)]
-            * speed / 0.5f, 150.0f,
-            std::min(6000.0f, 0.15f * static_cast<float>(sampleRate_)));
-        // Two passive RC lowpasses form a broad roughness band. Exact
-        // discrete impulse energy normalizes its white-noise RMS at each
-        // rate, leaving motion speed to set the force rather than bandwidth.
-        const double lowRate = twoPi * (0.5 * centre) / sampleRate_;
-        const double highRate = twoPi * (2.0 * centre) / sampleRate_;
-        const double a = lowRate / (1.0 + lowRate);
-        const double b = highRate / (1.0 + highRate);
-        const double ra = 1.0 - a, rb = 1.0 - b;
-        const double energy = a * a / (1.0 - ra * ra)
-            + b * b / (1.0 - rb * rb) - 2.0 * a * b / (1.0 - ra * rb);
-        motion.lowCoefficient = static_cast<float>(a);
-        motion.highCoefficient = static_cast<float>(b);
+        const float centre = referenceCentres[static_cast<std::size_t>(stringIndex)]
+            * speed / 0.5f;
         // A deliberately faint, authored brush: eight percent of the existing
         // nominal release-brush force at 0.25 m/s, with a continuous upper
         // bound of twice that level even for an impossible controller jump.
@@ -10050,41 +10023,24 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
         constexpr float slideShare = 0.00004f;
         const float arrivalShare = performanceRealism_.audibleShiftArrivals
             ? 0.004f : 0.0005f;
-        float shift = 1.0f;
-        if (motion.arriving)
-        {
-            // One-pole lowpass of uniform noise, normalised to unit spread.
-            const float rate = twoPi * shiftWanderHz * inverseSampleRate_;
-            const float pole = rate / (1.0f + rate);
-            motion.wobble += pole * (math::SignedXorShift32(voice.fretWanderState) - motion.wobble);
-            const float spread = math::Sqrt(pole / (3.0f * (2.0f - pole)));
-            const float wander = clamp(motion.wobble / spread, -3.0f, 3.0f);
-            shift = motion.gesture * unitPowerGain(shiftWanderSpreadDb, wander);
-        }
+        const float shift = motion.arriving
+            ? motion.Wander(fretFrictionRates_, shiftWanderSpreadDb, voice.fretWanderState)
+            : 1.0f;
         const float rms = (motion.arriving ? arrivalShare * shift : slideShare)
             * voice.peakLevel * (amount / 0.5f)
             * contact * speedLevel;
-        motion.forceGain = rms * static_cast<float>(math::Sqrt(3.0 / energy));
         motion.forceRms = rms;
-        const float leakFrequency = clamp(voice.pitchGeometry.value.lossDesignFrequency, 20.0f, 500.0f);
-        motion.leak = 1.0f / (1.0f + twoPi * leakFrequency * inverseSampleRate_);
-        motion.remaining = static_cast<int>(0.12 * sampleRate_);
-        input = math::SignedXorShift32(voice.fretMotionNoiseState);
+        motion.Drive(fretFrictionRates_, centre, rms,
+            voice.pitchGeometry.value.lossDesignFrequency, voice.fretMotionNoiseState);
     }
     else if (motion.remaining <= 0)
         return;
-    else if (--motion.remaining == 0)
+    else if (!motion.Drain())
     {
-        motion.low = motion.high = motion.sourceWave = 0.0f;
         motion.ridgeLevel = motion.ridgeForce = motion.axialForce = 0.0f;
         motion.axialQ = motion.axialP = {};
         return;
     }
-    // Key-up stops new roughness; the short stored filter/displacement tail
-    // drains. Emitted packets are frozen in the existing re-pluck queue.
-    motion.low += motion.lowCoefficient * (input - motion.low);
-    motion.high += motion.highCoefficient * (input - motion.high);
-    motion.emittedForce = motion.forceGain * (motion.high - motion.low);
     if (performanceRealism_.woundRidges || performanceRealism_.longitudinalSqueak)
     {
         if (!motion.colourPrepared)
@@ -10214,33 +10170,10 @@ void AcustraEngine::renderFretMotion(Voice& voice, int stringIndex) noexcept
     }
     const float impedance = voice.characteristicImpedance
         * voice.appliedBendImpedanceScale;
-    if (!(impedance > 0.0f))
-        return;
-    motion.sourceWave = motion.leak * motion.sourceWave
-        + motion.emittedForce * (48000.0f * inverseSampleRate_) / (2.0f * impedance);
-    if (motion.sourceWave == 0.0f)
-        return;
-    const float period = voice.loops[0].currentDelay;
     const float position = clamp(1.0f - 0.018f
         / std::max(static_cast<float>(motion.length), 0.05f), 0.02f, 0.98f);
-    const auto emit = [&] (float delay, float sign)
-    {
-        delay = clamp(delay, 0.0f,
-            static_cast<float>(RepluckArrivals::capacity - 2));
-        const int whole = static_cast<int>(delay);
-        const float fraction = delay - static_cast<float>(whole);
-        const float normal = sign * 0.8660254f * motion.sourceWave;
-        const float parallel = sign * 0.5f * motion.sourceWave;
-        voice.repluckArrivals.add(whole, (1.0f - fraction) * normal,
-                                           (1.0f - fraction) * parallel);
-        voice.repluckArrivals.add(whole + 1, fraction * normal, fraction * parallel);
-    };
-    // A reduced transverse contact source: equal force splitting is already
-    // in 1/(2Z), and the stopped-end return inverts displacement. Fractional
-    // arrival weights are convex. Axial force uses its separate finite-time
-    // body observation; it must not be damped through this transverse loop.
-    emit(0.5f * position * period, 1.0f);
-    emit((1.0f - 0.5f * position) * period, -1.0f);
+    motion.Launch(voice.repluckArrivals, fretFrictionRates_, impedance,
+        voice.loops[0].currentDelay, position);
 }
 
 float AcustraEngine::renderReleaseNoise(Voice& voice) noexcept

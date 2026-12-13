@@ -14,6 +14,7 @@
 #include "ProtocodusDSP/Filters/AxialStretch.h"
 #include "ProtocodusDSP/Filters/AxialWave.h"
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
+#include "ProtocodusDSP/Filters/FretFriction.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
 #include "ProtocodusDSP/Filters/StereoContour.h"
 #include "ProtocodusDSP/Filters/StringLoss.h"
@@ -1051,7 +1052,7 @@ private:
         // Continuous longitudinal pad motion, independent of pitch/tension
         // vibrato. Its tiny friction source uses the existing arrival queue;
         // emitted packets retain their own flight times through re-plucks.
-        struct FretMotion
+        struct FretMotion : protocodus::dsp::filters::FretFriction
         {
             double length { 0.648 };
             // A finger arriving along the string from the fret it held
@@ -1066,18 +1067,7 @@ private:
             // How hard the arriving finger presses against one that held
             // this string (planHandShiftArrival).
             float arrivalPressure { 1.0f };
-            // This shift's own finger pressure, as a force gain, and the
-            // slow wander of the friction along it (shiftGesture).
-            float gesture { 1.0f };
-            float wobble { 0.0f };
             float speed { 0.0f };
-            float emittedForce { 0.0f };
-            float sourceWave { 0.0f };
-            float forceGain { 0.0f };
-            float lowCoefficient { 0.0f }, highCoefficient { 0.0f };
-            float low { 0.0f }, high { 0.0f };
-            float leak { 0.0f };
-            int remaining { 0 };
             // Optional wound-contact colour. All state belongs to this
             // contact; already emitted packets remain in the arrival queue.
             double ridgePhase { 0.0 };
@@ -2000,6 +1990,7 @@ private:
     FixedDerivative bridgeBodyForceDerivative_ {};
     double sampleRate_ { 48000.0 };
     float inverseSampleRate_ { 1.0f / 48000.0f };
+    protocodus::dsp::filters::FretFriction::Rates fretFrictionRates_ {};
     float sampleRateRatio_ { 1.0f };
     float referenceSampleRateRatio_ { 1.0f };
     float sqrtSampleRateRatio_ { 1.0f };
