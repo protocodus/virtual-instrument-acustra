@@ -10,6 +10,7 @@
 #include "OutputStage.h"
 #include "GuitarNoises.h"
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
+#include "ProtocodusDSP/Filters/AxialStretch.h"
 #include "ProtocodusDSP/Filters/AxialWave.h"
 #include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
@@ -174,26 +175,9 @@ struct EngineParameters
 
 struct AcustraEngineTestAccess;
 
-// One string loop's interior stretch cells as the contiguous slope sum reads
-// them (sumAxialCells in AcustraEngine.cpp): each cell's returning-wave
-// sample, as a negative offset from the newest, and its interpolation
-// weight. They depend only on the loop's period and the cells' returning
-// span, so the sum records them as it computes them the first sample of a
-// new pair of exact bits, and reads them until either moves.
-struct AxialCellTable
-{
-    // Interior cells held. A loop has about two cells per wavelength of its
-    // axial cutoff, up to twice that where the stride rounds down: the eight
-    // demos and stress phrases need at most 62 (at 8 kHz; 49 at 22.05 kHz, 39
-    // from 48 to 768 kHz). A longer loop sums without the table.
-    static constexpr int capacity = 128;
-    std::uint32_t periodBits { 0 };
-    std::uint32_t spanBits { 0 };
-    // Cells recorded for this key, from cell 1.
-    int filled { 0 };
-    std::array<std::int32_t, capacity> back {};
-    std::array<float, capacity> part {};
-};
+// The longest regular stretch grids fit in 128 interior cells.
+// Longer periods use the same sum without retaining interpolation taps.
+using AxialCellTable = protocodus::dsp::filters::AxialCellTable<128>;
 
 class AcustraEngine
 {
@@ -1230,28 +1214,11 @@ private:
         // trip, at most 519 samples (open low E at 768 kHz).
         struct StringAxialForce : protocodus::dsp::filters::AxialWave
         {
-            struct LoopGeometry
-            {
-                std::uint32_t periodBits { 0xffffffffu };
-                std::uint32_t roundTripBits { 0xffffffffu };
-                int stride { 0 };
-                int cells { 1 };
-                float shear { 0.0f };
-                float width { 1.0f };
-                float lastWidth { 1.0f };
-                float returningSpan { 1.0f };
-                float returningScale { 1.0f };
-                float shearPeriod { 0.0f };
-                float outgoingEndAge { 0.0f };
-                float lastOutgoingDenom { -1.0f };
-                float lastReturningDenom { 1.0f };
-            };
             // The design, for the length, tension, excursion scale and loss
             // it was made at (the rate clears it).
             bool designed { false };
             std::uint32_t lengthBits { 0 }, tensionBits { 0 };
             std::uint32_t scaleBits { 0 }, lossBits { 0 };
-            float outgoingScale { -1.0f };
             float forceScale { 0.0f };
             bool ringing { false };
             int quietSamples { 0 };
@@ -1263,7 +1230,7 @@ private:
             // history belongs to this shape.
             int validAge { 0 };
             bool rereference { true };
-            std::array<LoopGeometry, 2> loopGeometry {};
+            std::array<protocodus::dsp::filters::AxialStretch, 2> loopGeometry {};
             // A new pluck or a cleared line holds a new shape whose stretch
             // the hand set up before the release: count its changes from
             // there, and let what the old one launched ring on.
