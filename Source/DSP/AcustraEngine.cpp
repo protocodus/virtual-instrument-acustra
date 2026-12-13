@@ -1122,6 +1122,39 @@ PlateConductanceMode plateConductanceMode(
                  * plateConductanceUpperHz * materialConductance };
 }
 
+// The flamenca proxy is about 3.6 times as compliant as the measured
+// steel-string top (Fylde Falstaff). Apply the same correction to its
+// modal residues and to the plate floor, including in the observer.
+float steelBridgeScale(const PhysicalCalibration& calibration) noexcept
+{
+    return calibration.bridgeMobilityScale * detail::steelTopMobilityRatio;
+}
+
+// Apply the instrument's geometry and wood to each measured resonance.
+// The ordered modes come first. The overlapping plate floor continues
+// their calibrated mobility in both coordinates.
+template <class Design>
+void prepareSteelBridge(Design& design, BodyShape shape, BodyMaterial material,
+                        const PhysicalCalibration& calibration,
+                        bool playerLoading, bool keepHistory) noexcept
+{
+    const AnchorTransform& anchor = wideSteelAnchorTransform;
+    const auto morph = bodyConstructionMorph(detail::measuredSteelBodyModes, anchor,
+        anchorBody(), targetBodyFor(shape), material);
+    const auto wood = woodFactorsFor(material);
+    visitSteelBlendBridge(morph.a0Frequency, morph.t1Frequency, morph.plateFrequency,
+        morph.t1UpperHz, anchor, morph, steelJointMorph(anchor, shape, material), wood,
+        calibration, playerLoading,
+        [&] (const detail::MeasuredBridgeMode&, const detail::MeasuredBridgeMode& mode,
+             float level, bool own, bool sharedPole)
+        {
+            design.Add({ mode.frequency, mode.q, mode.heave, mode.cross, mode.rock },
+                       level, own, sharedPole, radiationMobilityPrototype);
+        });
+    const auto plate = plateConductanceMode(calibration, wood.conductance);
+    design.Finish(plate.frequency, plate.q, plate.weight, keepHistory);
+}
+
 int wrapDelayIndex(int index) noexcept
 {
     static_assert(localMaximumDelaySamples > 0
@@ -3185,9 +3218,7 @@ void AcustraEngine::setPhysicalCalibration(
     bodyConfigurationsReady_ = false;
     // The piezo's force unit follows the strings' displacement unit.
     configurePiezoUnit();
-    // Steel's own bridge follows the body's frequency and Q calibration,
-    // which the mobility table's key does not hold.
-    bridgeMobilityTable_.valid = false;
+    bridgeMobilityReady_ = false;
     ++voiceConfigurationGeneration_;
     if (!prepared_)
         return;
@@ -3205,7 +3236,7 @@ void AcustraEngine::setPerformanceRealism(
     performanceRealism_ = options;
     if (bodyChanged)
         bodyConfigurationsReady_ = false;
-    bridgeMobilityTable_.valid = false;
+    bridgeMobilityReady_ = false;
     ++voiceConfigurationGeneration_;
     restartRandomDraws();
     if (prepared_)
@@ -3910,85 +3941,12 @@ void AcustraEngine::locateMidBand(BodyConfiguration& configuration, double sampl
 void AcustraEngine::configureBridge(bool keepModalState) noexcept
 {
     ++voiceConfigurationGeneration_;
-    const float rate = static_cast<float>(sampleRate_);
-    // Each mode's residue matrix multiplies the continuous mobility
-    // s/(s^2 + 2 damping s + omega^2), which is shared by both coordinates.
-    // Shared modes use the radiation's actual digital poles. Unpaired bridge
-    // modes retain their measured natural-frequency prototype. A positive
-    // semidefinite residue matrix keeps every string's port positive real.
-    const auto configure = [&] (std::size_t index, float frequency, float q,
-                                float heave, float cross, float rock,
-                                bool sharedPole = false)
-    {
-        auto& mode = bridgeLoad_.modes[index];
-        const bool plateFloor = index == static_cast<std::size_t>(bridgeModeCount);
-        if (!(heave > 0.0f || rock > 0.0f)
-            || (!plateFloor && !(frequency < (sharedPole ? 0.46f : 0.45f) * rate)))
-        {
-            mode = modal::BridgeMode {};
-            return;
-        }
-        // A shared mode follows its radiation twin. The broadband floor
-        // keeps the analog prototype fitted at 48 kHz at every host rate.
-        if (sharedPole)
-        {
-            mode.Set(radiationMobilityPrototype(frequency, q, rate), sampleRate_, heave, cross, rock);
-        }
-        else
-        {
-            const double prewarpRate = plateFloor ? 48000.0 : sampleRate_;
-            const double omega = 2.0 * prewarpRate * math::Tan(
-                static_cast<double>(pi) * frequency / prewarpRate);
-            mode.Set({ omega, omega / (2.0 * q) }, sampleRate_, heave, cross, rock);
-        }
-    };
-
-    // The bridge belongs to the same body as the radiation, so Shape moves
-    // its modes by the coupled model's factors (see shapeBridgeMode).
-    const AnchorTransform& anchor = wideSteelAnchorTransform;
-    const auto morph = bodyConstructionMorph(detail::measuredSteelBodyModes, anchor,
-        anchorBody(), targetBodyFor(parameters_.shape), parameters_.bodyMaterial);
-    bridgeShapeA0_ = morph.a0Frequency;
-    bridgeShapeT1_ = morph.t1Frequency;
-    bridgeShapePlate_ = morph.plateFrequency;
-    bridgeShapeT1UpperHz_ = morph.t1UpperHz;
-    // Steel's own bridge is the flamenca's: its top is about 3.6 times as
-    // compliant as a steel-string guitar's, so its residues are brought to a
-    // measured steel-string guitar's level (steelTopMobilityRatio, the Fylde
-    // Falstaff's) under the same fitted scale. The plate floor below
-    // continues those modes and takes the same scale. That ratio corrects a
-    // proxy - a flamenca standing in for a steel-string guitar - and nothing
-    // else.
-    const float scale = physicalCalibration_.bridgeMobilityScale
-        * detail::steelTopMobilityRatio;
-    const auto wood = woodFactorsFor(parameters_.bodyMaterial);
-    // The steel blend's bridge (SteelBodyBlend.h), part after part: B's
-    // modes first, in their slots as ever, the parallel parts after them.
-    std::size_t slot = 0;
-    visitSteelBlendBridge(bridgeShapeA0_, bridgeShapeT1_, bridgeShapePlate_,
-        bridgeShapeT1UpperHz_, anchor, morph,
-        steelJointMorph(anchor, parameters_.shape, parameters_.bodyMaterial), wood,
-        physicalCalibration_, performanceRealism_.playerBodyLoading,
-        [&] (const detail::MeasuredBridgeMode&,
-             const detail::MeasuredBridgeMode& measured, float level, bool, bool sharedPole)
-        {
-            const float heave = measured.heave * scale;
-            const float cross = measured.cross * scale;
-            const float rock = measured.rock * scale;
-            configure(slot++, measured.frequency, measured.q,
-                      heave * level, cross * level, rock * level, sharedPole);
-        });
-    for (; slot < static_cast<std::size_t>(bridgeModeCount); ++slot)
-        configure(slot, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f);
-
-    // The plate conductance floor, the dense overlap of the plate's own
-    // driving-point response (plateConductanceMode), at the steel-string
-    // level of the modes it continues and with its rocking residue.
-    const auto plate = plateConductanceMode(physicalCalibration_, wood.conductance);
-    const float plateResidue = plate.weight * scale;
-    configure(static_cast<std::size_t>(bridgeModeCount), plate.frequency,
-              plate.q, plateResidue, 0.0f, plateResidue);
-    bridgeLoad_.UpdateModes(keepModalState);
+    // Build the diagnostic response only when an observer asks for it.
+    bridgeMobilityReady_ = false;
+    const float scale = steelBridgeScale(physicalCalibration_);
+    PlaybackDesign design(sampleRate_, scale, &bridgeLoad_, nullptr);
+    prepareSteelBridge(design, parameters_.shape, parameters_.bodyMaterial,
+                       physicalCalibration_, performanceRealism_.playerBodyLoading, keepModalState);
     configuredBridgeShape_ = parameters_.shape;
     configuredBridgeMaterial_ = parameters_.bodyMaterial;
 }
@@ -4012,54 +3970,17 @@ void AcustraEngine::applyPendingBridge(bool fade) noexcept
 const AcustraEngine::BridgeMobilityTable&
 AcustraEngine::bridgeMobilityTable() const noexcept
 {
-    // A host request may be queued behind the sounding bridge's fade. This
-    // observer belongs to the configured target of that fade, not the
-    // newer request: mixing requested Wood/Shape with bridgeShape* from the
-    // configured bank creates a third, nonexistent mechanical body.
-    // Every input the terms below are computed from, as exact bits.
-    const float rate = static_cast<float>(sampleRate_);
-    const float scale = physicalCalibration_.bridgeMobilityScale
-        * detail::steelTopMobilityRatio;
-    const auto wood = woodFactorsFor(configuredBridgeMaterial_);
-    const auto plate = plateConductanceMode(physicalCalibration_, wood.conductance);
-    const std::array<std::uint32_t, 13> key {
-        math::BitsOf(rate), math::BitsOf(bridgeShapeA0_), math::BitsOf(bridgeShapeT1_),
-        math::BitsOf(bridgeShapePlate_), math::BitsOf(bridgeShapeT1UpperHz_),
-        math::BitsOf(scale), math::BitsOf(plate.frequency), math::BitsOf(plate.q),
-        math::BitsOf(plate.weight),
-        math::BitsOf(wood.frequency), math::BitsOf(wood.q),
-        // The joint-pole body's own Shape morph (visitSteelBlendBridge).
-        static_cast<std::uint32_t>(configuredBridgeShape_),
-        // Species now also controls modal participation and mass, which
-        // cannot be recovered from a common pole-frequency factor alone.
-        static_cast<std::uint32_t>(configuredBridgeMaterial_) };
-    auto& table = bridgeMobilityTable_;
-    if (table.valid && table.key == key)
-        return table;
-    const AnchorTransform& anchor = wideSteelAnchorTransform;
-    const auto morph = bodyConstructionMorph(detail::measuredSteelBodyModes, anchor,
-        anchorBody(), targetBodyFor(configuredBridgeShape_), configuredBridgeMaterial_);
-    table.Begin(scale);
-    visitSteelBlendBridge(bridgeShapeA0_, bridgeShapeT1_, bridgeShapePlate_,
-        bridgeShapeT1UpperHz_, anchor, morph,
-        steelJointMorph(anchor, configuredBridgeShape_, configuredBridgeMaterial_), wood,
-        physicalCalibration_, performanceRealism_.playerBodyLoading,
-        [&] (const detail::MeasuredBridgeMode&,
-             const detail::MeasuredBridgeMode& measured, float level, bool own, bool sharedPole)
-        {
-            if (measured.frequency >= (sharedPole ? 0.46f : 0.45f) * rate)
-                return;
-            const auto pole = sharedPole
-                ? radiationMobilityPrototype(measured.frequency, measured.q, rate)
-                : table.Prewarp(measured.frequency, measured.q, rate);
-            table.Add(pole, measured.heave * level, measured.cross * level, measured.rock * level, own);
-        });
-    // Match configureBridge's fixed 48 kHz prototype for the plate floor.
-    if (plate.weight > 0.0f)
-        table.SetPlate(table.Prewarp(plate.frequency, plate.q, 48000.0f), plate.weight, plate.weight);
-    table.key = key;
-    table.valid = true;
-    return table;
+    // Match the sounding bank even when a newer host request is waiting
+    // behind a fade. configureBridge invalidates this snapshot on adoption.
+    if (!bridgeMobilityReady_)
+    {
+        const float scale = steelBridgeScale(physicalCalibration_);
+        ObserverDesign design(sampleRate_, scale, nullptr, &bridgeMobilityTable_);
+        prepareSteelBridge(design, configuredBridgeShape_, configuredBridgeMaterial_,
+                           physicalCalibration_, performanceRealism_.playerBodyLoading, false);
+        bridgeMobilityReady_ = true;
+    }
+    return bridgeMobilityTable_;
 }
 
 AcustraEngine::PortMobility AcustraEngine::bridgePortMobility(

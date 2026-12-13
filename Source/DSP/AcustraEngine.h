@@ -1594,12 +1594,13 @@ private:
                                                   int stringIndex) const noexcept;
     // Cache the frequency-independent terms for the configured bank.
     // Acustra blends the secondary modes in double and stores float observations.
-    struct BridgeMobilityTable : protocodus::dsp::modal::BridgeResponse<bridgeModeCount, double, float>
-    {
-        std::array<std::uint32_t, 13> key {};
-        bool valid { false };
-    };
+    template <protocodus::dsp::modal::BridgeTarget Target>
+    using BridgeDesign = protocodus::dsp::modal::BridgeDesign<bridgeModeCount, double, float, Target>;
+    using PlaybackDesign = BridgeDesign<protocodus::dsp::modal::BridgeTarget::Playback>;
+    using ObserverDesign = BridgeDesign<protocodus::dsp::modal::BridgeTarget::Observer>;
+    using BridgeMobilityTable = ObserverDesign::Response;
     const BridgeMobilityTable& bridgeMobilityTable() const noexcept;
+    mutable bool bridgeMobilityReady_ { false };
     mutable BridgeMobilityTable bridgeMobilityTable_ {};
     // The saddle crown's height over the measured body's rocking axis, over
     // the normalized rocking coordinate's half-spacing: what projects a
@@ -1914,13 +1915,6 @@ private:
     // Advanced whenever engine state that configureVoice reads changes; see
     // VoiceConfigurationKey. Starts past the keys' never-matching zero.
     std::uint64_t voiceConfigurationGeneration_ { 1 };
-    // The coupled body-shape factors configureBridge applies to the bridge
-    // bank's A0 group, its modes up to T1 and the plate modes above; all
-    // exactly 1 at each bank's anchor shape.
-    float bridgeShapeA0_ { 1.0f };
-    float bridgeShapeT1_ { 1.0f };
-    float bridgeShapePlate_ { 1.0f };
-    float bridgeShapeT1UpperHz_ { 0.0f };
     BridgeLoad bridgeLoad_ {};
     // Motion plus total/body loads, each in heave and normalized rock.
     // Unlike acoustic histories these never re-prime at a note boundary.
