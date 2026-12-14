@@ -89,7 +89,7 @@ PRESETS = [
     ("dreadnought-steel", "stereo_mic", "finger", "standard", "dreadnought", "spruce", 0.58, 0.28, 0.0),
     ("parlor-steel-fingerstyle", "stereo_mic", "finger", "standard", "parlor", "mahogany", 0.46, 0.22, 0.0),
     ("mahogany-steel-thumb", "stereo_mic", "thumb", "standard", "auditorium", "mahogany", 0.38, 0.38, 0.0),
-    ("jumbo-steel-pick", "stereo_mic", "pick", "standard", "jumbo", "spruce", 0.72, 0.18, 0.0),
+    ("jumbo-steel-pick", "stereo_mic", "pick", "standard", "jumbo", "spruce", 0.64, 0.18, 0.0),
     ("palm-muted-steel-pick", "stereo_mic", "pick", "standard", "dreadnought", "mahogany", 0.70, 0.16, 0.0),
     ("dadgad-mono-mic", "mono_mic", "finger", "dadgad", "dreadnought", "mahogany", 0.50, 0.32, 0.0),
     ("open-g-slide-ready", "stereo_mic", "finger", "open_g", "auditorium", "mahogany", 0.55, 0.28, 0.0),

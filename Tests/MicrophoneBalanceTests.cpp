@@ -1,6 +1,7 @@
 // Broad microphone balance must change the native harmonic observation while
 // retaining every physical pole, residue, bridge trajectory and pickup sample.
 #include "DSP/AcustraEngine.h"
+#include "DSP/AcustraPresets.h"
 #include "DSP/MicrophoneBalanceData.h"
 
 #include <algorithm>
@@ -30,8 +31,8 @@ struct AcustraEngineTestAccess
         auto& filter = engine.bodyBank_.captureFilter;
         // The six fitted sections; the last two slots, the air-mode dip of
         // 2026-10-11 and the mid-band dip of 2026-10-12, stay as the engine
-        // configured them in both engines, so the comparison isolates the
-        // 2026-10-09 refinement.
+        // configured them in both engines. Compare only the fixed contour
+        // refinements and their level correction.
         for (int index = 0; index < 6; ++index)
             filter.coefficients[static_cast<std::size_t>(index)]
                 = designer(index, engine.sampleRate_);
@@ -40,6 +41,14 @@ struct AcustraEngineTestAccess
     }
     static bool samePhysicalBody(const AcustraEngine& a, const AcustraEngine& b)
     {
+        for (std::size_t i = 0; i < a.bridgeLoad_.modes.size(); ++i)
+        {
+            const auto& lhs = a.bridgeLoad_.modes[i];
+            const auto& rhs = b.bridgeLoad_.modes[i];
+            if (lhs.residueHeave != rhs.residueHeave || lhs.residueCross != rhs.residueCross
+                || lhs.residueRock != rhs.residueRock)
+                return false;
+        }
         const auto& x = a.bodyBank_;
         const auto& y = b.bodyBank_;
         return x.count == y.count && x.ordered == y.ordered
@@ -49,10 +58,7 @@ struct AcustraEngineTestAccess
             && x.leftMomentReal == y.leftMomentReal
             && x.leftMomentImaginary == y.leftMomentImaginary
             && x.rightMomentReal == y.rightMomentReal
-            && x.rightMomentImaginary == y.rightMomentImaginary
-            && a.bridgeLoad_.residueHeave == b.bridgeLoad_.residueHeave
-            && a.bridgeLoad_.residueCross == b.bridgeLoad_.residueCross
-            && a.bridgeLoad_.residueRock == b.bridgeLoad_.residueRock;
+            && x.rightMomentImaginary == y.rightMomentImaginary;
     }
 };
 }
@@ -84,6 +90,7 @@ Section sectionAt(int index, bool previous)
     auto section = original[static_cast<std::size_t>(index)];
     if (!previous && index == 0) section.gain = -2.42;
     if (!previous && index == 1) section.gain = 0.0;
+    if (!previous && index >= 3) section.gain = index == 3 ? -2.6 : 2.6;
     return section;
 }
 
@@ -182,10 +189,10 @@ void testActualFilter(double rate)
 }
 
 double harmonicEnergy(const std::vector<float>& left, const std::vector<float>& right,
-                      double frequency, double rate)
+                      double frequency, double rate, double start = 0.25)
 {
-    const auto first = static_cast<std::size_t>(.25 * rate);
-    const auto last = static_cast<std::size_t>(.75 * rate);
+    const auto first = static_cast<std::size_t>(start * rate);
+    const auto last = first + static_cast<std::size_t>(0.5 * rate);
     const auto step = std::polar(1.0, -2.0 * pi * frequency / rate);
     Complex phase = 1.0, l {}, r {};
     for (std::size_t i = first; i < last; ++i)
@@ -197,6 +204,44 @@ double harmonicEnergy(const std::vector<float>& left, const std::vector<float>& 
         phase *= step;
     }
     return std::norm(l) + std::norm(r);
+}
+
+// D#5 on the two plain strings of Parlor Steel Fingerstyle. In 1.9.77
+// the octave was +5.0 / +8.5 dB over the note, still 0 / +1.8 dB in
+// the tail. Keep the attack's colour but let the fundamental outlast it.
+// The general contour bound across tunings is in CaptureVoicingTests.
+void testParlorOctaveDecay()
+{
+    constexpr int rate = 48000, block = 256, note = 75;
+    const double hz = 440.0 * std::exp2((note - 69) / 12.0);
+    auto parameters = acustra::engineParameters(acustra::factoryPresets[1]);
+    parameters.room = 0.0f;
+    expect(parameters.shape == acustra::BodyShape::Parlor, "expected the Parlor preset");
+    for (int channel : { 5, 6 })
+    {
+        auto engine = std::make_unique<Engine>();
+        engine->setParameters(parameters);
+        auto realism = engine->performanceRealism();
+        realism.frettingPitch = false;
+        engine->setPerformanceRealism(realism);
+        engine->prepare(rate, block);
+        engine->setStringPerChannelMode(true);
+        engine->noteOn(note, 0.72f, channel);
+        std::vector<float> left(2 * rate), right(2 * rate);
+        for (int i = 0; i < 2 * rate; i += block)
+            engine->process(left.data() + i, right.data() + i, std::min(block, 2 * rate - i));
+        for (double start : { 0.25, 1.05 })
+        {
+            const double h1 = harmonicEnergy(left, right, hz, rate, start);
+            const double h2 = harmonicEnergy(left, right, 2 * hz, rate, start);
+            const double octaveDb = 10.0 * std::log10(h2 / h1);
+            expect(h1 > 1.0 && h2 > 1.0 && octaveDb > -10.0
+                   && octaveDb < (start < 1.0 ? 6.0 : -1.0),
+                   "Parlor D#5 on channel " + std::to_string(channel)
+                   + " at " + std::to_string(start) + " s, H2/H1 "
+                   + std::to_string(octaveDb) + " dB");
+        }
+    }
 }
 
 void testNativeNote(double rate, acustra::BodyMaterial wood,
@@ -286,6 +331,7 @@ int main(int argc, char** argv)
         previousCaptureNegativeControl = true;
     else if (argc != 1)
         return 2;
+    testParlorOctaveDecay();
     for (double rate : { 44100.0, 48000.0, 96000.0 })
     {
         testActualFilter(rate);

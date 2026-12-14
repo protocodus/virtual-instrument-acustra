@@ -12,9 +12,10 @@
 namespace acustra::detail
 {
 
-// Restore the default phrase's -24.0513 LUFS after its 1.21724 LU loss.
-// This scalar is separate from the tonal refinement and pickup calibration.
-inline constexpr float originalCaptureLevelAdjustmentDb = 1.2172f;
+// The default stereo calibration phrase rose from -27.1725 to -26.7434
+// LUFS with the bounded contour. Subtract 0.4291 dB from the existing
+// 1.2172 dB restore here, upstream of the pickup blend.
+inline constexpr float originalCaptureLevelAdjustmentDb = 0.7881f;
 inline constexpr float originalBassShelfAdjustmentDb = -3.0f;
 inline constexpr float originalAirPeakAdjustmentDb = -2.75f;
 
@@ -110,6 +111,16 @@ inline constexpr float originalMidBandLevelDb = 0.5263f;
 // -1.0 dB, as a gain.
 inline constexpr float originalMonoLevelGain = 0.891250938f;
 
+// The original fit used the average of two spaced microphones. Partial
+// cancellation there led to overlapping 1 and 1.4 kHz boosts on top of
+// the 500 Hz cut. That can invert the balance of a note and its octave
+// even when neither microphone has that imbalance before the fit.
+// Bound the three fitted peaks together. Matching the recorded E4-C6
+// octave balance, with Pick and Finger weighted equally, gives 2.6 dB
+// (Docs/validation/microphone-octaves-2026-12-13.md). The construction
+// dips are applied separately. The pickup bypasses this contour.
+inline constexpr float originalMidContourLimitDb = 2.6f;
+
 constexpr CaptureVoicingSection balancedOriginalCaptureSection(
     CaptureVoicingSection section) noexcept
 {
@@ -120,6 +131,10 @@ constexpr CaptureVoicingSection balancedOriginalCaptureSection(
         section.gainDb += originalBassShelfAdjustmentDb;
     else if (section.kind == CaptureVoicingKind::Peak && section.frequencyHz == 125.0f)
         section.gainDb += originalAirPeakAdjustmentDb;
+    else if (section.kind == CaptureVoicingKind::Peak && section.frequencyHz >= 500.0f
+             && section.frequencyHz <= 1400.0f)
+        section.gainDb = std::clamp(section.gainDb, -originalMidContourLimitDb,
+                                    originalMidContourLimitDb);
     return section;
 }
 

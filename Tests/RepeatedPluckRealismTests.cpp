@@ -2,6 +2,7 @@
 // Real-reference spread is evidence for the listening hypothesis, not a claim
 // that the unlabelled Eastman takes were played at identical force or frets.
 #include "DSP/AcustraEngine.h"
+#include "ProtocodusDSP/Pickups/PickRelease.h"
 
 #include <algorithm>
 #include <array>
@@ -40,8 +41,6 @@ struct AcustraEngineTestAccess
     static void merge(Loop& fresh, Loop& previous, float gain,
                       const float* increments = nullptr)
     { AcustraEngine::mergeRepluckLoop(fresh, previous, gain, increments); }
-    static double gaussianStep(double argument, bool nearestRounding)
-    { return AcustraEngine::gaussianReleaseStep(argument, nearestRounding); }
     static float chordGrip(AcustraEngine& engine, PickingTechnique technique, float velocity,
                            float length, int stringIndex, float palm = 0.0f, bool sweep = false)
     {
@@ -140,11 +139,11 @@ void testAlignedIncrementScratchPreservesWorkAndCompleteState()
         oldWave->delay[static_cast<std::size_t>(i)]
             = static_cast<float>(0.07 * std::cos(0.053 * i));
     }
-    oldWave->bendingLossY1 = 0.0123f;
-    oldWave->bendingLossX1 = -0.0211f;
-    oldWave->constantLossX1 = 0.0456f;
-    oldWave->constantLossX2 = -0.0078f;
-    oldWave->constantLossY1 = 0.0031f;
+    oldWave->bendingLossState.u1 = 0.0123f;
+    oldWave->bendingLossState.previousInput = -0.0211f;
+    oldWave->constantLossState.previousInput = 0.0456f;
+    oldWave->constantLossState.previousDifference = -0.0078f;
+    oldWave->constantLossState.u1 = 0.0031f;
     oldWave->secondDispersion.y2 = -0.0432f;
     oldWave->intrinsicCoefficientSamples = 23;
     oldWave->gestureContact.active = true;
@@ -191,7 +190,7 @@ void testGaussianReleaseStepUsesFastMathWithinTolerance()
 #else
     constexpr std::array<unsigned, 1> flushModes { 0u };
 #endif
-    // gaussianReleaseStep uses ProtocodusDSP::math::Erfc instead of libm
+    // PickRelease::Step uses ProtocodusDSP::math::Erfc instead of libm
     // std::erfc so Reason/C++17 builds emit zero libm symbols; verify exact
     // bit match against FastMath::Erfc (including the -28/+28 saturation edges)
     // and agreement within 1e-14 relative error against native libm erfc.
@@ -199,8 +198,7 @@ void testGaussianReleaseStepUsesFastMathWithinTolerance()
     const auto check = [&](double argument)
     {
         const double fastReference = 0.5 * protocodus::dsp::math::Erfc(argument);
-        const double result = Access::gaussianStep(argument,
-            std::fegetround() == FE_TONEAREST);
+        const double result = protocodus::dsp::pickups::PickRelease::Step(argument);
         expect(std::memcmp(&result, &fastReference, sizeof(double)) == 0,
                "Gaussian release saturation changed FastMath::Erfc bits");
         const double reference = 0.5 * nativeErfc(argument);
@@ -577,10 +575,10 @@ double slopeEnergy(const Access::Loop& loop)
 std::array<double, 24> filterMemory(const Access::Loop& loop)
 {
     return { loop.allpassY1, loop.allpassY2, loop.thiranFraction,
-        loop.thiranFirst, loop.thiranSecond, loop.bendingLossY1,
-        loop.bendingLossY2, loop.bendingLossX1, loop.bendingLossX2,
-        loop.constantLossX1, loop.constantLossX2,
-        loop.constantLossY1, loop.constantLossY2,
+        loop.thiranFirst, loop.thiranSecond, loop.bendingLossState.u1,
+        loop.bendingLossState.u2, loop.bendingLossState.previousInput, loop.bendingLossState.previousDifference,
+        loop.constantLossState.previousInput, loop.constantLossState.previousDifference,
+        loop.constantLossState.u1, loop.constantLossState.u2,
         loop.broadLossFilter.state,
         loop.broadLossFilter.previousInput, loop.lossFilter.state,
         loop.lossFilter.previousInput, loop.dispersion.x1, loop.dispersion.x2,
@@ -684,10 +682,10 @@ void testRingingContactIsPassiveAtTheActualFractionalPoint()
                             + 0.17 * std::cos(3.0 * angle - phase));
                     }
                     original.allpassY1 = 0.23f; original.allpassY2 = -0.19f;
-                    original.bendingLossY1 = -0.11f; original.bendingLossY2 = 0.31f;
-                    original.bendingLossX1 = 0.17f; original.bendingLossX2 = -0.07f;
-                    original.constantLossX1 = 0.29f; original.constantLossX2 = -0.05f;
-                    original.constantLossY1 = 0.02f; original.constantLossY2 = -0.03f;
+                    original.bendingLossState.u1 = -0.11f; original.bendingLossState.u2 = 0.31f;
+                    original.bendingLossState.previousInput = 0.17f; original.bendingLossState.previousDifference = -0.07f;
+                    original.constantLossState.previousInput = 0.29f; original.constantLossState.previousDifference = -0.05f;
+                    original.constantLossState.u1 = 0.02f; original.constantLossState.u2 = -0.03f;
                     original.broadLossFilter.state = 0.13f;
                     original.lossFilter.previousInput = -0.27f;
                     original.dispersion.x1 = 0.41f; original.dispersion.y2 = -0.39f;

@@ -22,7 +22,7 @@ struct AcustraEngineTestAccess
     static auto room(double rate)
     {
         auto result = std::make_unique<AcustraEngine::RoomAmbience>();
-        result->prepare(rate);
+        result->Prepare(rate);
         return result;
     }
 };

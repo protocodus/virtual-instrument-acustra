@@ -213,16 +213,18 @@ def read_balance(path: Path | None = None) -> dict[str, float]:
     text = path.read_text(encoding="utf-8")
     adjustments = {}
     for name in ("originalBassShelfAdjustmentDb", "originalAirPeakAdjustmentDb",
-                 "originalCaptureLevelAdjustmentDb"):
+                 "originalCaptureLevelAdjustmentDb", "originalMidContourLimitDb"):
         matches = re.findall(r"\b" + name + r"\s*=\s*([-+0-9.eE]+)f\s*;", text)
         if len(matches) != 1 or not math.isfinite(float(matches[0])):
             raise ValueError(f"{path}: expected one finite numeric {name}")
         adjustments[name] = float(matches[0])
+    if adjustments["originalMidContourLimitDb"] < 0:
+        raise ValueError(f"{path}: midrange limit must be nonnegative")
     return adjustments
 
 
 def balanced_sections(sections: list, adjustments: dict[str, float]) -> list:
-    """The authored gain offsets on the fixed generated section structure."""
+    """Apply the runtime offsets and common midrange bound to the fitted peaks."""
     result = []
     matched = {"originalBassShelfAdjustmentDb": 0, "originalAirPeakAdjustmentDb": 0}
     for kind, frequency, gain, q in sections:
@@ -232,6 +234,9 @@ def balanced_sections(sections: list, adjustments: dict[str, float]) -> list:
         if name is not None:
             gain += adjustments[name]
             matched[name] += 1
+        elif kind == "Peak" and 500.0 <= frequency <= 1400.0:
+            limit = adjustments["originalMidContourLimitDb"]
+            gain = min(limit, max(-limit, gain))
         result.append((kind, frequency, gain, q))
     if any(count != 1 for count in matched.values()):
         raise ValueError("generated capture structure must contain one 120 Hz shelf and 125 Hz peak")
@@ -822,18 +827,19 @@ def self_test() -> None:
             balance_header.write_text(
                 "inline constexpr float originalBassShelfAdjustmentDb = -2.0f;\n"
                 "inline constexpr float originalAirPeakAdjustmentDb = -1.5f;\n"
+                "inline constexpr float originalMidContourLimitDb = 0.5f;\n"
                 "inline constexpr float originalCaptureLevelAdjustmentDb = 0.75f;\n")
             adjustments = read_balance(balance_header)
             assert adjustments == {"originalBassShelfAdjustmentDb": -2.0,
                                    "originalAirPeakAdjustmentDb": -1.5,
-                                   "originalCaptureLevelAdjustmentDb": 0.75}
+                                   "originalCaptureLevelAdjustmentDb": 0.75,
+                                   "originalMidContourLimitDb": 0.5}
             # Build the fixture independently of balanced_sections/read_balance.
             # The literal adjustments are the ones written in this fixture's
             # header, so applying them to the wrong runtime section must fail.
-            rendered_sections = [(kind, f0, gain
-                                  + (-2.0 if kind == "LowShelf" and f0 == 120.0 else
-                                     -1.5 if kind == "Peak" and f0 == 125.0 else 0.0), q)
-                                 for kind, f0, gain, q in current]
+            rendered_sections = [(kind, f0, gain, q)
+                                 for (kind, f0, q), gain in zip(
+                                     STRUCTURE, (-1.2, -0.3, -0.7, -0.5, 0.5, 0.5))]
             rendered_gain = np.sqrt(10.0 ** (voicing_db(
                 rendered_sections, np.maximum(frequency, 1.0)) / 10.0))
             rendered_gain *= 10.0 ** (0.75 / 20.0)

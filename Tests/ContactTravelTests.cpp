@@ -39,7 +39,7 @@ struct AcustraEngineTestAccess
             matched = matched
                 && std::equal(left.begin(), left.begin() + count, heldLeft.begin())
                 && std::equal(right.begin(), right.begin() + count, heldRight.begin())
-                && voice(released).releaseNoiseSamples == 0
+                && voice(released).releaseTouch.remaining == 0
                 && !voice(released).releaseNoiseTravel.active;
             samples -= count;
         }
@@ -177,11 +177,11 @@ void testOrdinaryAndPedalRelease()
                "ordinary key-up changed held contact physics during release grace");
         const int graceSamples = static_cast<int>(std::ceil(0.125 * 60.0 * rate / 120.0));
         expect(Access::advanceMatched(*engine, *held, graceSamples + 1)
-               && voice.releaseJoinPending && voice.releaseNoiseSamples == 0,
+               && voice.releaseJoinPending && voice.releaseTouch.remaining == 0,
                "inclusive release grace damped held physics or emitted release noise");
         Access::advance(*engine, 1);
         expect(!voice.releaseJoinPending && voice.excitationEnvelope == 0.0f
-               && voice.releaseNoiseSamples > 0,
+               && voice.releaseTouch.remaining > 0,
                "ordinary damping and release noise did not begin after the grace deadline");
 
         // A normal finite burst has finished naturally before 120 BPM's

@@ -55,7 +55,7 @@ inline constexpr std::array<FactoryPreset, 8> factoryPresets {{
     { "Jumbo Steel Pick", "jumbo-steel-pick",
       BodyShape::Jumbo, BodyMaterial::Spruce, Tuning::Standard,
       PickingTechnique::Pick, CaptureType::StereoMic,
-      0.08f, 0.18f, 0.72f, 0.78f, 0.72f, 0.0f, 0.10f, 0.10f, -4.9f },
+      0.12f, 0.18f, 0.64f, 0.78f, 0.72f, 0.0f, 0.10f, 0.10f, -4.9f },
     { "Palm Muted Steel Pick", "palm-muted-steel-pick",
       BodyShape::Dreadnought, BodyMaterial::Mahogany, Tuning::Standard,
       PickingTechnique::Pick, CaptureType::StereoMic,

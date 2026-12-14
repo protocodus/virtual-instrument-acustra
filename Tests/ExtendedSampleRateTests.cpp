@@ -56,9 +56,14 @@ struct AcustraEngineTestAccess
             if (voice.tailLoop.delay.size() != expected
                 || voice.tailParallelLoop.delay.size() != expected) return false;
             for (const auto* travel : { &voice.contactTravel, &voice.tailContactTravel,
-                    &voice.legatoContactTravel, &voice.tailLegatoContactTravel,
-                    &voice.releaseNoiseTravel })
+                    &voice.legatoContactTravel, &voice.tailLegatoContactTravel })
                 if (travel->history.size() != expected) return false;
+            // The queue carries the integer delays. Check the release
+            // taps still clamp to the current rate's active ring size.
+            auto release = voice.releaseNoiseTravel;
+            release.Reset(65536.0f, 65536.0f, engine.activeDelaySamples());
+            for (const auto& tap : release.taps)
+                if (tap.whole != static_cast<int>(expected) - 5) return false;
             for (const auto* arrivals : { &voice.repluckArrivals, &voice.tailRepluckArrivals })
                 for (const auto& plane : arrivals->wave)
                     if (plane.size() != 2 * expected) return false;
@@ -73,13 +78,13 @@ struct AcustraEngineTestAccess
         const float expected = 0.125f * ratio;
         for (int n = 0; n < 96; ++n)
         {
-            const float result = derivative.process(0.125f * n, ratio);
+            const float result = derivative.Process(0.125f * n, ratio);
             if (n > 32 && std::abs(result - expected) > 2.0e-6f)
                 return false;
         }
         // A body/configuration step must preserve the preceding slope,
         // including the >8-sample reference history at 705.6/768 kHz.
-        const float stepped = derivative.processAcrossStep(0.125f * 96 + 9.0f, ratio);
+        const float stepped = derivative.ProcessAcrossStep(0.125f * 96 + 9.0f, ratio);
         return std::abs(stepped - expected) < 2.0e-6f;
     }
 

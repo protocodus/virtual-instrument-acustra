@@ -62,7 +62,25 @@ constexpr std::array<const char*, 26> scenarioNames {
 #if defined(ACUSTRA_PARITY_ADAPTER)
 #include "DSP/AcustraPerformer.h"
 #include "PerformanceBattery.h"
-#include "AcousticCaptureRoomTestAccess.h"
+
+// Each build uses its own room type. Both adapters observe the actual
+// running converter, including older engines with a local RoomAmbience.
+namespace protocodus::dsp::reverbs
+{
+struct AcousticCaptureRoomTestAccess
+{
+    template<class Room>
+    static unsigned witnesses(const Room& room)
+    {
+        if (!room.active)
+            return 0u;
+        unsigned mask = roomWitness;
+        if (room.directional) mask |= directionalWitness;
+        if (room.rateConversion && room.decimation > 1) mask |= conversionWitness;
+        return mask;
+    }
+};
+}
 
 namespace acustra
 {
@@ -73,12 +91,7 @@ struct AcustraEngineTestAccess
 {
     static unsigned mechanisms(const AcustraEngine& e, int frame)
     {
-        unsigned mask = e.room_.active ? roomWitness : 0u;
-        if (e.room_.active && e.room_.directional) mask |= directionalWitness;
-        if (e.room_.active
-            && protocodus::dsp::reverbs::AcousticCaptureRoomTestAccess::rateConversion(e.room_)
-            && e.room_.Decimation() > 1)
-            mask |= conversionWitness;
+        unsigned mask = protocodus::dsp::reverbs::AcousticCaptureRoomTestAccess::witnesses(e.room_);
         if (e.fingerPairRandomState_ != 0x9a735c21u) mask |= pairWitness;
         for (const auto& v : e.voices_)
         {

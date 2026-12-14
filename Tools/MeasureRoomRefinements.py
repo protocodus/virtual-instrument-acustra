@@ -31,7 +31,7 @@ PROBE = r'''
 #include "antialias.h"
 namespace acustra { struct AcustraEngineTestAccess {
 static auto room(double rate) { auto p=std::make_unique<AcustraEngine::RoomAmbience>();
-p->prepare(rate); return p; }
+p->Prepare(rate); return p; }
 }; }
 int main(int argc,char** argv) {
 if(argc!=2)return 1;
@@ -41,7 +41,7 @@ auto room=acustra::AcustraEngineTestAccess::room(48000.0);
 std::ofstream raw(dir+"/room-baseline.f32",std::ios::binary);
 std::ofstream candidate(dir+"/room-side-150.f32",std::ios::binary);
 for(int i=0;i<48000;++i) {
- float l=0,r=0;room->process(i==0?1.f:0.f,l,r);
+ float l=0,r=0;room->Process(i==0?1.f:0.f,l,r);
  raw.write(reinterpret_cast<const char*>(&l),4);raw.write(reinterpret_cast<const char*>(&r),4);
  const float mid=.5f*(l+r),side=room->coherentSide(.5f*(l-r));
  const float cl=mid+side,cr=mid-side;
@@ -63,7 +63,7 @@ for(double rate:{64001.,96000.,192000.})for(double hz:{8000.,18000.,22000.,30000
    if(trial) {history[position]=input;input=0;
     for(int j=0;j<63;++j)input+=taps[j]*history[(position+63-j)%63];
     position=(position+1)%63;}
-   float l=0,r=0;q->process(float(input),l,r);
+   float l=0,r=0;q->Process(float(input),l,r);
    if(i>=int(rate))projected+=double(l)*std::exp(std::complex<double>(0,-2*pi*observed*i/rate));
   }
   levels[trial]=20*std::log10(2*std::abs(projected)/rate+1e-30);

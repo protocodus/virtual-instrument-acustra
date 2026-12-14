@@ -23,13 +23,12 @@ struct AcustraEngineTestAccess
     static auto room(double rate, bool directional = true, bool conversion = true)
     {
         auto result = std::make_unique<AcustraEngine::RoomAmbience>();
-        result->prepare(rate, directional, conversion);
+        result->Prepare(rate, directional, conversion);
         return result;
     }
     static bool roomOptions(const AcustraEngine& engine, bool directional, bool conversion)
     {
-        return engine.room_.directional == directional
-            && RoomAccess::rateConversion(engine.room_) == conversion;
+        return RoomAccess::mode(engine.room_, directional, conversion);
     }
 };
 }
@@ -67,7 +66,7 @@ Response tone(double rate, double frequency, double observed,
         const float input = frequency == 0.0 ? 0.125f
             : static_cast<float>(0.125 * std::cos(2.0 * pi * frequency * sample / rate));
         float left, right;
-        room->process(input, left, right);
+        room->Process(input, left, right);
         if (sample >= settle)
         {
             const auto projection = std::polar(1.0, -2.0 * pi * observed * sample / rate);
@@ -88,7 +87,7 @@ void geometry()
     std::array<std::array<double, 2>, 10> times {};
     for (std::size_t tap = 0; tap < times.size(); ++tap)
     {
-        room->reset();
+        room->Reset();
         RoomAccess::isolateReflection(*room, tap, originalLeft[tap], originalRight[tap]);
         std::array<double, 2> sum {}, moment {};
         for (int sample = 0; sample < 1200; ++sample)
@@ -203,12 +202,12 @@ void lifecycle()
     {
         auto room = acustra::AcustraEngineTestAccess::room(rate);
         float left = 1.0f, right = 1.0f;
-        room->process(0.0f, left, right);
+        room->Process(0.0f, left, right);
         expect(left == 0.0f && right == 0.0f && !room->active,
                "fresh room is not exact silence");
         for (int sample = 0; sample < static_cast<int>(5.0 * rate); ++sample)
         {
-            room->process(sample == 0 ? 1.0f : 0.0f, left, right);
+            room->Process(sample == 0 ? 1.0f : 0.0f, left, right);
             if (!std::isfinite(left) || !std::isfinite(right))
             {
                 expect(false, "nonfinite room at " + std::to_string(rate));
@@ -219,13 +218,13 @@ void lifecycle()
         }
         expect(!room->active && left == 0.0f && right == 0.0f,
                "room failed to flush exactly at " + std::to_string(rate));
-        room->reset();
+        room->Reset();
         std::vector<float> first;
         for (int pass = 0; pass < 2; ++pass)
         {
             for (int sample = 0; sample < 4096; ++sample)
             {
-                room->process(static_cast<float>((sample % 13 - 6) * 0.01), left, right);
+                room->Process(static_cast<float>((sample % 13 - 6) * 0.01), left, right);
                 if (pass == 0)
                 {
                     first.push_back(left);
@@ -236,7 +235,7 @@ void lifecycle()
                            && first[static_cast<std::size_t>(2 * sample + 1)] == right,
                            "reset retained converter or reflection history");
             }
-            room->reset();
+            room->Reset();
         }
     }
 }

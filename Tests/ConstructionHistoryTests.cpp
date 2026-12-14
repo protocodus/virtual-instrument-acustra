@@ -62,8 +62,14 @@ struct AcustraEngineTestAccess
             {
                 result.insert(result.end(), loop->delay.begin(), loop->delay.end());
                 result.insert(result.end(), { double(loop->writeIndex), loop->allpassY1, loop->allpassY2,
-                    loop->bendingLossX1, loop->bendingLossX2, loop->bendingLossY1, loop->bendingLossY2,
-                    loop->constantLossX1, loop->constantLossX2, loop->constantLossY1, loop->constantLossY2,
+                    loop->bendingLossState.previousInput,
+                    loop->bendingLossState.previousDifference,
+                    loop->bendingLossState.u1,
+                    loop->bendingLossState.u2,
+                    loop->constantLossState.previousInput,
+                    loop->constantLossState.previousDifference,
+                    loop->constantLossState.u1,
+                    loop->constantLossState.u2,
                     loop->broadLossFilter.state, loop->broadLossFilter.previousInput,
                     loop->lossFilter.state, loop->lossFilter.previousInput,
                     loop->dispersion.x1, loop->dispersion.x2, loop->dispersion.y1, loop->dispersion.y2,
@@ -79,9 +85,9 @@ struct AcustraEngineTestAccess
                 for (const auto& state : *states) result.insert(result.end(), state.begin(), state.end());
         }
         for (const auto* bridge : { &engine.bridgeLoad_, &engine.fadingBridgeLoad_ })
-            for (std::size_t index = 0; index < bridge->heaveModes.size(); ++index)
-                for (const auto* mode : { &bridge->heaveModes[index], &bridge->rockModes[index] })
-                    result.insert(result.end(), { mode->input1, mode->output1, mode->output2 });
+            for (const auto& mode : bridge->modes)
+                for (std::size_t lane = 0; lane < 2; ++lane)
+                    result.insert(result.end(), { mode.input1[lane], mode.output1[lane], mode.output2[lane] });
         result.insert(result.end(), engine.micDelayLeft_.begin(), engine.micDelayLeft_.end());
         result.insert(result.end(), engine.micDelayRight_.begin(), engine.micDelayRight_.end());
         result.insert(result.end(), engine.micDelayMono_.begin(), engine.micDelayMono_.end());
@@ -101,16 +107,12 @@ struct AcustraEngineTestAccess
                 mode.rightMomentReal, mode.rightMomentImaginary })
                 result.push_back(value);
         const auto& bridge = engine.bridgeLoad_;
-        for (std::size_t index = 0; index < bridge.heaveModes.size(); ++index)
+        for (const auto& mode : bridge.modes)
         {
-            for (const auto* mode : { &bridge.heaveModes[index], &bridge.rockModes[index] })
-                for (double value : { mode->denominator1, mode->denominator2,
-                                     mode->numerator1, mode->numerator2 })
-                    result.push_back(value);
-            result.push_back(bridge.residueHeave[index]);
-            result.push_back(bridge.residueCross[index]);
-            result.push_back(bridge.residueRock[index]);
-            result.push_back(bridge.rocking[index]);
+            result.insert(result.end(), { mode.denominator1, mode.denominator2,
+                                         mode.numerator1, mode.numerator2, double(mode.immediate),
+                                         mode.residueHeave, mode.residueCross, mode.residueRock });
+            result.push_back(mode.rocking);
         }
         result.insert(result.end(), { bridge.immediateHeave, bridge.immediateCross,
                                      bridge.immediateRock, double(bridge.activeModeCount) });

@@ -148,7 +148,7 @@ struct AcustraEngineTestAccess
         auto bank = engine.bodyBank_;
         bank.reset();
         AcustraEngine::FixedDerivative derivative;
-        derivative.reset();
+        derivative.Reset();
         const double rate = engine.sampleRate_;
         const auto ratio = static_cast<float>(rate / 48000.0);
         const int settle = static_cast<int>(0.5 * rate);
@@ -158,7 +158,7 @@ struct AcustraEngineTestAccess
         {
             const double phase = 2.0 * std::numbers::pi * f * i / rate;
             const auto out = bank.render(
-                derivative.process(static_cast<float>(std::sin(phase)), ratio), 0.0f);
+                derivative.Process(static_cast<float>(std::sin(phase)), ratio), 0.0f);
             if (i >= settle)
                 sum += static_cast<double>(out.left) * std::polar(1.0, -phase);
         }
@@ -208,8 +208,8 @@ struct AcustraEngineTestAccess
                 };
                 if (loop.allpassY1 != 0.0 || loop.allpassY2 != 0.0
                     || loop.lossFilter.state != 0.0 || loop.broadLossFilter.state != 0.0
-                    || loop.bendingLossY1 != 0.0 || loop.bendingLossY2 != 0.0
-                    || loop.constantLossY1 != 0.0 || loop.constantLossY2 != 0.0
+                    || loop.bendingLossState.u1 != 0.0 || loop.bendingLossState.u2 != 0.0
+                    || loop.constantLossState.u1 != 0.0 || loop.constantLossState.u2 != 0.0
                     || !atRest(loop.dispersion) || !atRest(loop.secondDispersion)
                     || !atRest(loop.upperDispersion[0]) || !atRest(loop.upperDispersion[1])
                     || loop.gestureContact.memory != 0.0f)

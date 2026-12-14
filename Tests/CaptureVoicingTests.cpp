@@ -61,6 +61,11 @@ Complex target(double frequency, double rate, double airModeHz, double midPeakHz
     std::vector<acustra::detail::CaptureVoicingSection> sections(
         std::begin(acustra::detail::captureVoicingSections),
         std::end(acustra::detail::captureVoicingSections));
+    // Bound only the fitted peaks, before appending the construction dips
+    // (the body-dependent dip can also fall in this frequency range).
+    for (auto& section : sections)
+        if (section.frequencyHz == 500 || section.frequencyHz == 1000 || section.frequencyHz == 1400)
+            section.gainDb = std::clamp(section.gainDb, -2.6f, 2.6f);
     expect(airModeHz > 60.0 && airModeHz < 150.0,
            "the configured air mode is not a low body mode: " + std::to_string(airModeHz));
     sections.push_back({ acustra::detail::CaptureVoicingKind::Peak, float(airModeHz),
@@ -176,6 +181,24 @@ Complex modalResponse(const Bank& bank, double frequency, double arm, bool legac
     return result;
 }
 
+// Measure the combined recording contour independently of the body's
+// own resonances. Individually bounded peaks still overlapped enough to
+// add 11.25 dB between a fundamental near 525 Hz and its octave in 1.9.77.
+// Sweep between frets too, so a change of tuning cannot hide the maximum.
+void testOctaveContrast()
+{
+    double worst = 0.0;
+    for (int step = 0; step <= (84 - 38) * 8; ++step)
+    {
+        const float hz = 440.0f * std::exp2((38.0f + step / 8.0f - 69.0f) / 12.0f);
+        const double ratio = Access::analogGain(2.0f * hz) / Access::analogGain(hz);
+        expect(std::isfinite(ratio) && ratio > 0.0, "invalid octave transfer");
+        worst = std::max(worst, 20.0 * std::log10(ratio));
+    }
+    expect(worst < 6.5, "microphone contour overemphasizes the octave by "
+                         + std::to_string(worst) + " dB");
+}
+
 void testLowMidCancellationRegression()
 {
     auto engine = std::make_unique<Engine>();
@@ -204,7 +227,7 @@ void testLowMidCancellationRegression()
     // The authored scalar restores phrase loudness; assess the tonal cut
     // relative to that scalar, so releveling cannot obscure its sign.
     const double referenceDb = double(acustra::detail::captureVoicingLevelDb)
-        + double(1.2172f);
+        + double(0.7881f);
     expect(oldDb - referenceDb > 0.0 && targetDb - referenceDb < -1.0,
            "regression no longer exposes the old cut-to-boost cancellation error");
     std::vector<float> actual(48000), reference(actual.size());
@@ -267,6 +290,7 @@ int main()
 {
     for (double rate : { 8000., 24000., 44100., 48000., 96000., 192000., 384000. })
         testDigitalTransferAndReset(rate);
+    testOctaveContrast();
     testLowMidCancellationRegression();
     for (double rate : { 44100., 48000., 96000. }) testOriginalHistoryAndReprepare(rate);
     return failures == 0 ? 0 : 1;

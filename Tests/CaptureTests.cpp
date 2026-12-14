@@ -93,16 +93,16 @@ struct AcustraEngineTestAccess
     static std::vector<float> roomImpulse(AcustraEngine& engine, int samples)
     {
         auto& room = engine.room_;
-        room.reset();
+        room.Reset();
         std::vector<float> out(2 * static_cast<std::size_t>(samples));
         for (int index = 0; index < samples; ++index)
         {
             float left = 0.0f, right = 0.0f;
-            room.process(index == 0 ? 1.0f : 0.0f, left, right);
+            room.Process(index == 0 ? 1.0f : 0.0f, left, right);
             out[2 * static_cast<std::size_t>(index)] = left;
             out[2 * static_cast<std::size_t>(index) + 1] = right;
         }
-        room.reset();
+        room.Reset();
         return out;
     }
     static float voicing(float frequency)
@@ -419,8 +419,8 @@ void testMidBandPairFollowsTheConstruction()
             }
             for (double hz = hole / 1.3348 * step; hz < hole; hz *= step)
                 tallest = std::max(tallest, magnitude(configuration, hz));
-            // The stored float centres round the walk's points by about 6e-8,
-            // which moves the magnitude there by under 3e-6.
+            // The filter takes a float peak. Keep the diagnostic hole at
+            // walk precision, as rounding can move a deep null appreciably.
             expect(holeMagnitude <= deepest * (1.0 + 1.0e-5),
                    "a deeper mid-band hole was passed over on " + cell);
             expect(peakMagnitude >= tallest * (1.0 - 1.0e-5),

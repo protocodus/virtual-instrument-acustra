@@ -817,8 +817,19 @@ void testCost()
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--performance-only")
+    {
+        testCost();
+        return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    const bool contractsOnly = argc == 2 && std::string(argv[1]) == "--contracts-only";
+    if (argc != 1 && !contractsOnly)
+    {
+        std::cerr << "usage: " << argv[0] << " [--contracts-only|--performance-only]\n";
+        return EXIT_FAILURE;
+    }
     const auto battery = makeBattery();
     testWantingBusesLeavesMainUnchanged(battery);
     testBusesAreTheCaptureRoutes(battery);
@@ -829,7 +840,8 @@ int main()
     testPiezoMix();
     testPiezoMixBlendsOnOneTimeBase();
     testGlidesSettleAtHighRates();
-    testCost();
+    if (!contractsOnly)
+        testCost();
 
     if (failures != 0)
     {
