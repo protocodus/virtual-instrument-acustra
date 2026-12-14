@@ -1,6 +1,6 @@
 // Independent ODE quadrature, Fourier spectrum, and engine integration checks for PluckRelease.
 #include "DSP/AcustraEngine.h"
-#include "DSP/PluckRelease.h"
+#include "ProtocodusDSP/Pickups/ContinuousPluckRelease.h"
 
 #include <algorithm>
 #include <array>
@@ -105,12 +105,12 @@ void testReleasedTriangleOdeAndBoundary()
         for (const double position : { 0.08, 0.23, 0.45, 0.77 })
             for (const double tau : { 0.0, 0.45, 0.80786, 3.25 })
             {
-                const acustra::detail::ReleasedTriangle tri(period, position, tau);
+                const protocodus::dsp::pickups::ReleasedTriangle tri(period, position, tau);
                 const double apex = position * period;
                 const double high = 1.0 / apex;
                 const double low = -1.0 / (period - apex);
 
-                const double y0 = tri.initialVelocity();
+                const double y0 = tri.InitialVelocity();
                 const double ya = advanceContinuousOnePole(y0, high, apex, tau);
                 const double yEnd = advanceContinuousOnePole(ya, low, period - apex, tau);
                 if (tau > 0.0)
@@ -121,8 +121,8 @@ void testReleasedTriangleOdeAndBoundary()
                            "ReleasedTriangle did not satisfy periodic steady state y(P) == y(0)");
                 }
 
-                expect(tri.atTime(0.0) == 0.0, "ReleasedTriangle was nonzero at bridge t=0");
-                const double closureErr = std::abs(tri.atTime(period));
+                expect(tri.AtTime(0.0) == 0.0, "ReleasedTriangle was nonzero at bridge t=0");
+                const double closureErr = std::abs(tri.AtTime(period));
                 worstClosureError = std::max(worstClosureError, closureErr);
                 expect(closureErr < 1.0e-12,
                        "ReleasedTriangle did not close to zero at t=period");
@@ -155,7 +155,7 @@ void testReleasedTriangleOdeAndBoundary()
                         }
                         t = next;
                     }
-                    const double err = std::abs(tri.atTime(end) - numS);
+                    const double err = std::abs(tri.AtTime(end) - numS);
                     worstQuadratureError = std::max(worstQuadratureError, err);
                     expect(err < 1.0e-9,
                            "ReleasedTriangle disagreed with independent ODE quadrature");
@@ -163,11 +163,11 @@ void testReleasedTriangleOdeAndBoundary()
             }
 
     // Limit tau -> 0 matches unslipped triangle.
-    const acustra::detail::ReleasedTriangle unslipped(200.0, 0.237, 0.0);
-    const acustra::detail::ReleasedTriangle tinyTau(200.0, 0.237, 1.0e-9);
+    const protocodus::dsp::pickups::ReleasedTriangle unslipped(200.0, 0.237, 0.0);
+    const protocodus::dsp::pickups::ReleasedTriangle tinyTau(200.0, 0.237, 1.0e-9);
     for (int i = 0; i < 200; ++i)
     {
-        const double err = std::abs(tinyTau.atTime(i) - unslipped.atTime(i));
+        const double err = std::abs(tinyTau.AtTime(i) - unslipped.AtTime(i));
         worstSmallTauError = std::max(worstSmallTauError, err);
     }
     expect(worstSmallTauError < 1.0e-8, "ReleasedTriangle failed to converge as tau -> 0");

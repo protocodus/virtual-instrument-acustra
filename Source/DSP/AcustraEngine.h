@@ -10,9 +10,17 @@
 #include "OutputStage.h"
 #include "GuitarNoises.h"
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
+#include "ProtocodusDSP/Circuits/PiezoSaddle.h"
+#include "ProtocodusDSP/Filters/AxialStretch.h"
+#include "ProtocodusDSP/Filters/AxialWave.h"
+#include "ProtocodusDSP/Filters/FixedDerivative.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
+#include "ProtocodusDSP/Filters/StereoContour.h"
+#include "ProtocodusDSP/Filters/WaveguideStorage.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
+#include "ProtocodusDSP/Modal/BridgeResponse.h"
+#include "ProtocodusDSP/Modal/ForceMomentBank.h"
 #include "ProtocodusDSP/Reverbs/AcousticCaptureRoom.h"
 
 #include <array>
@@ -169,26 +177,7 @@ struct EngineParameters
 
 struct AcustraEngineTestAccess;
 
-// One string loop's interior stretch cells as the contiguous slope sum reads
-// them (sumAxialCells in AcustraEngine.cpp): each cell's returning-wave
-// sample, as a negative offset from the newest, and its interpolation
-// weight. They depend only on the loop's period and the cells' returning
-// span, so the sum records them as it computes them the first sample of a
-// new pair of exact bits, and reads them until either moves.
-struct AxialCellTable
-{
-    // Interior cells held. A loop has about two cells per wavelength of its
-    // axial cutoff, up to twice that where the stride rounds down: the eight
-    // demos and stress phrases need at most 62 (at 8 kHz; 49 at 22.05 kHz, 39
-    // from 48 to 768 kHz). A longer loop sums without the table.
-    static constexpr int capacity = 128;
-    std::uint32_t periodBits { 0 };
-    std::uint32_t spanBits { 0 };
-    // Cells recorded for this key, from cell 1.
-    int filled { 0 };
-    std::array<std::int32_t, capacity> back {};
-    std::array<float, capacity> part {};
-};
+using AxialCellTable = protocodus::dsp::filters::AxialCellTable<128>;
 
 class AcustraEngine
 {
@@ -605,52 +594,8 @@ private:
         = ACUSTRA_EXTENDED_SAMPLE_RATES ? 2304 : 1152;
 
 #if ACUSTRA_EXTENDED_SAMPLE_RATES
-    // Fixed allocation, rate-sized work. All legal active sizes divide the
-    // physical capacity, so existing maximum-ring indices (including the
-    // negative-age initial pluck writes) map into the same active history.
-    // A copied history carries its ring size and only its live storage;
-    // dormant samples are never read, and prepare clears any enlarged span.
     template <std::size_t Capacity>
-    class DelayHistory
-    {
-    public:
-        DelayHistory() noexcept : values_ {} {}
-        DelayHistory(const DelayHistory& other) noexcept : mask_(other.mask_)
-        {
-            std::copy_n(other.values_.begin(), size(), values_.begin());
-        }
-        DelayHistory& operator=(const DelayHistory& other) noexcept
-        {
-            if (this != &other)
-            {
-                mask_ = other.mask_;
-                std::copy_n(other.values_.begin(), size(), values_.begin());
-            }
-            return *this;
-        }
-        void prepareSize(std::size_t samples) noexcept
-        {
-            assert(samples > 0 && samples <= Capacity
-                && (samples & (samples - 1)) == 0);
-            mask_ = samples - 1;
-            fill(0.0f);
-        }
-        std::size_t size() const noexcept { return mask_ + 1; }
-        float& operator[](std::size_t index) noexcept { return values_[index & mask_]; }
-        const float& operator[](std::size_t index) const noexcept { return values_[index & mask_]; }
-        float* data() noexcept { return values_.data(); }
-        const float* data() const noexcept { return values_.data(); }
-        float* begin() noexcept { return values_.data(); }
-        const float* begin() const noexcept { return values_.data(); }
-        float* end() noexcept { return begin() + size(); }
-        const float* end() const noexcept { return begin() + size(); }
-        void fill(float value) noexcept { std::fill_n(begin(), size(), value); }
-    private:
-        // Deliberately no member initializer: copying an active prefix must
-        // not first zero the full capacity. The default constructor does.
-        std::array<float, Capacity> values_;
-        std::size_t mask_ { Capacity / 4 - 1 };
-    };
+    using DelayHistory = protocodus::dsp::filters::ActiveDelayHistory<Capacity>;
 #else
     template <std::size_t Capacity>
     using DelayHistory = std::array<float, Capacity>;
@@ -719,11 +664,7 @@ private:
     };
     // The saddle filter at the host rate: matched
     // poles and least-squares zeros (renderPiezo).
-    struct PiezoSaddleFilter
-    {
-        std::array<float, 5> b {};
-        float a1 { 0.0f }, a2 { 0.0f };
-    };
+    using PiezoSaddleFilter = protocodus::dsp::circuits::PiezoSaddle::Direct;
     static PiezoSaddleFilter designPiezoSaddle(double sampleRate,
                                                double stringImpedanceSum) noexcept;
     void preparePiezoSaddleBank(double sampleRate) noexcept;
@@ -767,43 +708,24 @@ private:
     using SecondOrderAllpass = protocodus::dsp::filters::SecondOrderAllpass<double>;
 
     struct FixedDerivative
+        : protocodus::dsp::filters::FixedDerivative<ACUSTRA_EXTENDED_SAMPLE_RATES ? 16 : 8>
     {
-        // The longest reference delay needs nine (extended: seventeen)
-        // samples of history. A power-of-two ring makes both reads and the
-        // write wrap one mask.
-        static constexpr unsigned historyMask = ACUSTRA_EXTENDED_SAMPLE_RATES ? 31 : 15;
-        std::array<float, historyMask + 1> history {};
-        int index { 0 };
-        // The reference-delay geometry depends only on the host rate. Keep
-        // its exact result while that rate is unchanged; history still
-        // advances for every call, including release/contact crossings.
-        std::uint32_t geometryRateBits { 0 };
-        int geometryWhole { 0 };
-        float geometryFraction { 0.0f };
-        bool geometryValid { false };
+        using Base = protocodus::dsp::filters::FixedDerivative<
+            ACUSTRA_EXTENDED_SAMPLE_RATES ? 16 : 8>;
 
-        void reset(float value = 0.0f) noexcept
+        void reset(float value = 0.0f) noexcept { Base::Reset(value); }
+        ACUSTRA_ALWAYS_INLINE float process(float input, float sampleRateRatio) noexcept
         {
-            // Reset the signal history; the rate-only geometry remains valid.
-            history.fill(value);
-            index = 0;
+            return Base::Process(input, sampleRateRatio);
         }
-        ACUSTRA_ALWAYS_INLINE float process(float input, float sampleRateRatio) noexcept;
-        // A released shape entering the junction moves the wave variable
-        // without the bridge having moved: the shape was standing on the
-        // string before the finger let go. Re-reference the history to the
-        // new level so this sample reads no step - at 48 kHz exactly zero
-        // motion, at other rates the history's own interpolated remainder -
-        // and the samples after it are differences again.
-        float processAcrossRelease(float input, float sampleRateRatio) noexcept;
-        // A construction change (strings, tuning, the bridge) steps the
-        // junction's wave variables while the bridge keeps moving.
-        // Re-reference the history to the step's linear extrapolation, so
-        // this sample reports the motion the bridge already had - the
-        // previous sample's - at every rate, and the samples after it are
-        // differences again. processAcrossRelease reports none, a one-sample
-        // hole in every bridge force that sounded as a tick (audit F14).
-        float processAcrossStep(float input, float sampleRateRatio) noexcept;
+        float processAcrossRelease(float input, float sampleRateRatio) noexcept
+        {
+            return Base::ProcessAcrossRelease(input, sampleRateRatio);
+        }
+        float processAcrossStep(float input, float sampleRateRatio) noexcept
+        {
+            return Base::ProcessAcrossStep(input, sampleRateRatio);
+        }
     };
 
     struct StringLoop
@@ -1095,13 +1017,7 @@ private:
     // BodyBank holds the states and renders every mode (BodyBank::render).
     // The mono microphone's residues are the right channel's, so the upper
     // bout needs none of its own.
-    struct BodyMode
-    {
-        float poleReal {}, poleImaginary {};
-        float leftReal {}, leftImaginary {}, rightReal {}, rightImaginary {};
-        float leftMomentReal {}, leftMomentImaginary {};
-        float rightMomentReal {}, rightMomentImaginary {};
-    };
+    using BodyMode = protocodus::dsp::modal::ForceMomentMode;
 
     // Immutable construction coefficients, prepared for all saved Shape/Wood
     // values at setup. Sounding states belong exclusively to BodyBank.
@@ -1127,22 +1043,9 @@ private:
     // fractional delay; source samples enter once and the ordinary string
     // loop carries every subsequent round trip.
     struct ContactTravel
+        : protocodus::dsp::filters::WaveguideTravel<
+              maximumDelaySamples, ACUSTRA_EXTENDED_SAMPLE_RATES != 0>
     {
-        struct Tap
-        {
-            int whole { 0 };
-            int order { 0 };
-            double a1 { 0.0 }, a2 { 0.0 };
-            double y1 { 0.0 }, y2 { 0.0 };
-        };
-        DelayHistory<maximumDelaySamples> history {};
-        std::array<Tap, 2> taps {};
-        int writeIndex { 0 };
-        int historyLength { 0 };
-        int historyRemaining { 0 };
-        bool active { false };
-        void reset(float directDelay, float nutDelay) noexcept;
-        std::array<float, 2> process(float source) noexcept;
         // Fractional sections ahead of the integer flight time. Release
         // packets are then queued with immutable arrival times, so the next
         // contact can adopt its own geometry without moving older packets.
@@ -1241,20 +1144,8 @@ private:
 
     // Old contact packets feed the continuing string, without another port.
     // One maximum transport history plus its bounded fractional IIR drain.
-    struct RepluckArrivals
-    {
-        static constexpr int capacity = 2 * maximumDelaySamples;
-        std::array<DelayHistory<capacity>, 2> wave {};
-        int readIndex { 0 };
-        int remaining { 0 };
-        bool overflow { false };
-        void clear() noexcept;
-        // This queue's pending arrivals become the retained wave's, as a
-        // copy and a clear would leave both, touching only the pending span.
-        void moveTo(RepluckArrivals& retained) noexcept;
-        void add(int offset, float normal, float parallel) noexcept;
-        std::array<float, 2> process() noexcept;
-    };
+    using RepluckArrivals = protocodus::dsp::filters::WaveguideArrivals<
+        2 * maximumDelaySamples, ACUSTRA_EXTENDED_SAMPLE_RATES != 0>;
 
     struct PickingGesture
     {
@@ -1347,50 +1238,15 @@ private:
         };
         // The string's own lengthwise force at the saddle: the stretch its
         // vibration adds, carried there by its longitudinal waves
-        // (renderStringAxialForce). The ring holds the longitudinal round
-        // trip, at most 519 samples (open low E at 768 kHz).
-        struct StringAxialForce
+        // (renderStringAxialForce).
+        struct StringAxialForce : protocodus::dsp::filters::AxialWave
         {
-            static constexpr int ringSize = 1024;
-            struct LoopGeometry
-            {
-                std::uint32_t periodBits { 0xffffffffu };
-                std::uint32_t roundTripBits { 0xffffffffu };
-                int stride { 0 };
-                int cells { 1 };
-                float shear { 0.0f };
-                float width { 1.0f };
-                float lastWidth { 1.0f };
-                float returningSpan { 1.0f };
-                float returningScale { 1.0f };
-                float shearPeriod { 0.0f };
-                float outgoingEndAge { 0.0f };
-                float lastOutgoingDenom { -1.0f };
-                float lastReturningDenom { 1.0f };
-            };
-            int writeIndex { 0 };
             // The design, for the length, tension, excursion scale and loss
             // it was made at (the rate clears it).
             bool designed { false };
             std::uint32_t lengthBits { 0 }, tensionBits { 0 };
             std::uint32_t scaleBits { 0 }, lossBits { 0 };
-            int stride { 1 }; // spatial quadrature spacing, never a sample-rate reduction
-            float outgoingScale { -1.0f };
-            // The force's output band (designStringAxialForce): four lowpass
-            // sections, b0 b1 b2 a1 a2, in transposed direct form II.
-            bool banded { false };
-            std::array<std::array<float, 5>, 4> band {};
-            std::array<std::array<float, 2>, 4> bandState {};
-            float roundTrip { 1.0f };
-            float stretchScale { 0.0f };
             float forceScale { 0.0f };
-            int ringDelay { 1 };
-            float thiran { 0.0f };
-            float lossGain { 0.0f }, lossPole { 0.0f };
-            // The longitudinal ring's state and the force at the saddle, in
-            // newtons.
-            float thiranY1 { 0.0f }, lossY1 { 0.0f };
-            float force { 0.0f };
             bool ringing { false };
             int quietSamples { 0 };
             // The stretch last evaluated and its one-host-sample change.
@@ -1401,8 +1257,7 @@ private:
             // history belongs to this shape.
             int validAge { 0 };
             bool rereference { true };
-            std::array<LoopGeometry, 2> loopGeometry {};
-            std::array<float, ringSize> ring {};
+            std::array<protocodus::dsp::filters::AxialStretch, 2> loopStretch {};
             // A new pluck or a cleared line holds a new shape whose stretch
             // the hand set up before the release: count its changes from
             // there, and let what the old one launched ring on.
@@ -1763,26 +1618,17 @@ private:
     // its own). bodyModes_ stays the configured record; load() copies its
     // coefficients here. The states live here only.
     struct BodyBank
+        : protocodus::dsp::modal::ForceMomentBank<
+              bodyModeCount, protocodus::dsp::modal::WideResidueOrder::Contribution>
     {
+        using Base = protocodus::dsp::modal::ForceMomentBank<
+            bodyModeCount, protocodus::dsp::modal::WideResidueOrder::Contribution>;
+
         // A capture correction acts on the summed microphone pressure, not
         // on the physical modes. Each fading bank keeps its own history.
-        struct CaptureFilter
+        struct CaptureFilter : protocodus::dsp::filters::StereoContour<8>
         {
-            // The fitted contour's six sections, then the dip at the
-            // construction's air mode and the dip at its mid-band peak
-            // (MicrophoneBalanceData.h).
-            static constexpr int sections = 8;
-            // Each section's normalized RBJ coefficients: b0, b1, b2, a1, a2.
-            // Double storage keeps the low-frequency sections accurate up to
-            // 384 kHz.
-            std::array<std::array<double, 5>, sections> coefficients {};
-            std::array<std::array<double, 2>, sections> stateLeft {}, stateRight {};
             bool enabled { false };
-            // The sections render runs, in order: a flat section ({1, 0, 0,
-            // 0, 0}) passes its input through exactly once its state is at
-            // rest, so it is left out.
-            std::array<std::uint8_t, sections> active {};
-            int activeCount { 0 };
             float gain { 1.0f };
             // The construction's frequencies the last two sections are
             // centred on; 0 leaves that section flat.
@@ -1790,91 +1636,45 @@ private:
             float midPeakHz { 0.0f };
 
             void configure(double sampleRate, float airModeHz, float midPeakHz) noexcept;
-            void reset() noexcept
+            void reset() noexcept { Clear(); }
+            void render(BodyOutput& output) noexcept
             {
-                for (auto& state : stateLeft)
-                    state.fill(0.0f);
-                for (auto& state : stateRight)
-                    state.fill(0.0f);
+                if (!enabled)
+                    return;
+                Process(output.left, output.right);
+                output.left *= gain;
+                output.right *= gain;
             }
-            void render(BodyOutput& output) noexcept;
         };
 
-        static constexpr int lanes = 4;
-        static constexpr int capacity = (bodyModeCount + lanes - 1) / lanes * lanes;
-        using Lanes = std::array<float, capacity>;
-        Lanes real {}, imaginary {}, momentReal {}, momentImaginary {};
-        Lanes poleReal {}, poleImaginary {};
-        Lanes leftReal {}, leftImaginary {}, rightReal {}, rightImaginary {};
-        Lanes leftMomentReal {}, leftMomentImaginary {};
-        Lanes rightMomentReal {}, rightMomentImaginary {};
-        int count { 0 };
-        // The first `ordered` modes are a bank's own; the rest are the steel
-        // blend's parallel parts, starting on a group of four. render sums
-        // them alike.
-        int ordered { 0 };
-        int soundingOrdered { 0 };
-        int soundingCount { 0 };
         bool silent { true };
         enum SimdIsa : std::uint8_t { baselineIsa, avx2Isa, avx2FmaIsa };
         static SimdIsa detectSimdIsa() noexcept;
         SimdIsa simdIsa { detectSimdIsa() };
-        // Samples since the states' last flush (render).
-        static constexpr int flushPeriod = 16;
-        int flushPhase { 0 };
-        static constexpr int groups = capacity / lanes;
-        // How render takes a group of four modes: sounding, resting (advances
-        // states without summing residues), or unheard across every Shape/Wood
-        // at this sample rate (left at rest).
-        enum GroupKind : std::uint8_t { soundingGroup, restingGroup, unheardGroup };
-        std::array<GroupKind, groups> groupKind {};
-        std::array<std::uint8_t, groups> runEnd {};
         CaptureFilter captureFilter {};
 
-        // Whether a mode has residues: one without adds exactly zero.
-        static bool heard(const BodyMode& mode) noexcept
-        {
-            return mode.leftReal != 0.0f || mode.leftImaginary != 0.0f
-                || mode.rightReal != 0.0f || mode.rightImaginary != 0.0f
-                || mode.leftMomentReal != 0.0f || mode.leftMomentImaginary != 0.0f
-                || mode.rightMomentReal != 0.0f || mode.rightMomentImaginary != 0.0f;
-        }
+        static bool heard(const BodyMode& mode) noexcept { return Base::Heard(mode); }
 
-        // The first modeCount modes' coefficients, their states kept. Slots
-        // past the bank are zero.
         void load(const std::array<BodyMode, bodyModeCount>& modes,
                   int modeCount, int orderedCount,
-                  const std::array<bool, groups>& heardGroups) noexcept;
+                  const std::array<bool, groups>& heardGroups) noexcept
+        {
+            Base::Load(modes, modeCount, orderedCount, heardGroups);
+        }
         void load(const std::array<BodyMode, bodyModeCount>& modes,
                   int modeCount, int orderedCount) noexcept
         {
             std::array<bool, groups> allHeard {};
             allHeard.fill(true);
-            load(modes, modeCount, orderedCount, allHeard);
+            Base::Load(modes, modeCount, orderedCount, allHeard);
         }
         void reset() noexcept
         {
-            real.fill(0.0f);
-            imaginary.fill(0.0f);
-            momentReal.fill(0.0f);
-            momentImaginary.fill(0.0f);
+            Base::Clear();
             captureFilter.reset();
-            flushPhase = 0;
             silent = true;
         }
-        // Every mode's two-pole state advanced by the force and moment and
-        // summed into the left and right residues, then a flush of tiny
-        // states. The sums gather in four lanes, every fourth mode in each,
-        // added across lanes once per sample.
         BodyOutput render(float force, float moment) noexcept;
-        ACUSTRA_ALWAYS_INLINE BodyOutput renderModes4(float force, float moment,
-                                                      bool flushing) noexcept;
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
-        ACUSTRA_ALWAYS_INLINE BodyOutput renderModes8(float force, float moment,
-                                                      bool flushing) noexcept;
-        BodyOutput renderModesAvx2(float force, float moment, bool flushing) noexcept;
-        BodyOutput renderModesAvx2Fma(float force, float moment, bool flushing) noexcept;
-#endif
     };
 
     static EngineParameters sanitise(const EngineParameters&) noexcept;
@@ -1933,13 +1733,7 @@ private:
     // The last two are zero wherever rocking was not measured. An observer
     // for tests and tools: the junction solves the bridge itself
     // (BridgeLoad::process), and no string is tuned by this since 1.9.51.
-    struct PortMobility
-    {
-        protocodus::dsp::math::Complex normal {};
-        protocodus::dsp::math::Complex transfer {};
-        protocodus::dsp::math::Complex parallel {};
-        bool valid { false };
-    };
+    using PortMobility = protocodus::dsp::modal::BridgePortMobility;
     [[nodiscard]] PortMobility bridgePortMobility(float frequency,
                                                   int stringIndex) const noexcept;
     // bridgePortMobility's per-mode terms that do not depend on the string's
@@ -1947,29 +1741,10 @@ private:
     // and residues, and the plate floor's - for the bank, shape, host rate
     // and calibration in the key. They change only when one of those does.
     struct BridgeMobilityTable
+        : protocodus::dsp::modal::BridgeResponse<bridgeModeCount, double, float>
     {
-        struct Mode
-        {
-            float omega { 0.0f };
-            float damping { 0.0f };
-            float heave { 0.0f };
-            float cross { 0.0f };
-            float rock { 0.0f };
-        };
         std::array<std::uint32_t, 13> key {};
         bool valid { false };
-        int count { 0 };
-        // The first `ordered` modes are evaluated as ever; the steel blend's
-        // parallel parts after them (SteelBodyBlend.h) by a real-arithmetic
-        // form of the same section (bridgePortMobility).
-        int ordered { 0 };
-        std::array<Mode, bridgeModeCount> modes {};
-        float scale { 1.0f };
-        bool plate { false };
-        float plateOmega { 0.0f };
-        float plateDamping { 0.0f };
-        float plateWeight { 0.0f };
-        float plateRock { 0.0f };
     };
     const BridgeMobilityTable& bridgeMobilityTable() const noexcept;
     mutable BridgeMobilityTable bridgeMobilityTable_ {};
@@ -2027,8 +1802,6 @@ private:
     static void conditionRepluckContact(StringLoop& loop, float position,
                                          bool stopVelocity = false, float engagement = 1.0f) noexcept;
     void retainRepluckArrivals(Voice& voice) noexcept;
-    static float alignedRepluckIncrement(const StringLoop& fresh,
-        const StringLoop& previous, int age) noexcept;
     static std::array<double, 2> repluckIncrementWork(const StringLoop& fresh,
         const StringLoop& previous, float* alignedIncrements = nullptr) noexcept;
     static void mergeRepluckLoop(StringLoop& fresh, StringLoop& previous,
@@ -2390,42 +2163,20 @@ private:
     // output a stereo pair, energy-normalised at prepare for approximately
     // stable direct-to-reverberant level across rates. Its absorption keeps
     // the 48 kHz reference decay at DC and 8 kHz (fs/4 below 32 kHz).
-    struct RoomAmbience : protocodus::dsp::reverbs::AcousticCaptureRoom
+    struct RoomAmbience : protocodus::dsp::reverbs::MultirateCaptureRoom
     {
-        using AcousticCaptureRoom::directional; // Read by this instrument's activation witnesses.
-        bool rateConversion { false };
-        // Two 64-internal-sample Blackman-windowed sinc filters. The first
-        // rejects aliases before decimation; the second rejects images.
-        // Their combined group delay is removed from every room arrival.
-        static constexpr int converterOrder = 64;
-        static constexpr int maximumDecimation = 12; // through 768 kHz
-        static constexpr int converterCapacity = converterOrder * maximumDecimation + 1;
-        std::array<float, converterCapacity> converterCoefficients {};
-        // The room's input as doubles, written twice, converterLength apart,
-        // so the newest converterLength samples are one run of memory.
-        std::array<double, 2 * converterCapacity> converterInput {};
-        // Each phase's float coefficients, held as doubles (exactly) to
-        // multiply both outputs' doubles.
-        std::array<std::array<double, converterOrder + 1>, maximumDecimation>
-            converterPhases {};
-        // The room's outputs, left and right side by side, as doubles. The
-        // ring is written twice, a ring's length apart, so its newest
-        // converterOrder + 1 pairs are always one run of memory.
-        std::array<std::array<double, 2>, 2 * (converterOrder + 1)> converterStereo {};
-        int converterLength { 1 };
-        int converterInputHead { 0 }, converterOutputHead { 0 };
-        int decimation { 1 };
-        float inverseDecimation { 1.0f };
-        int phase { 0 };
-        float accumulator { 0.0f };
-        float previousLeft { 0.0f };
-        float previousRight { 0.0f };
+        using MultirateCaptureRoom::directional; // Read by this instrument's activation witnesses.
+
         void prepare(double hostRate, bool directionalReflections = false,
-                     bool correctedRateConversion = false) noexcept;
-        void reset() noexcept;
-        // One host sample of the mid signal in (already scaled by the send),
-        // the room's left and right out.
-        void process(float input, float& left, float& right) noexcept;
+                     bool correctedRateConversion = false) noexcept
+        {
+            Prepare(hostRate, directionalReflections, correctedRateConversion);
+        }
+        void reset() noexcept { Reset(); }
+        void process(float input, float& left, float& right) noexcept
+        {
+            Process(input, left, right);
+        }
     };
     RoomAmbience room_ {};
     float roomAmount_ { 0.0f };

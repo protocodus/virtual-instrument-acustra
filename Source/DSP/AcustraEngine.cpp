@@ -1,5 +1,4 @@
 #include "AcustraEngine.h"
-#include "GaussianApertureData.h"
 #include "MeasuredBodyData.h"
 #if defined(ACUSTRA_MEASURED_BRIDGE_DATA_HEADER)
 #include ACUSTRA_MEASURED_BRIDGE_DATA_HEADER
@@ -14,15 +13,13 @@
 #include "MicrophoneBalanceData.h"
 #include "StudioCaptureData.h"
 #include "StudioCaptureLoudnessData.h"
-#include "PlayerBodyLoading.h"
-#include "PickBendingProfile.h"
-#include "PluckRelease.h"
 #if !defined(JUKEBOX_SDK)
 #endif
 
 #include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/Biquad.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
+#include "ProtocodusDSP/Filters/Repluck.h"
 #include "ProtocodusDSP/Filters/StringLoss.h"
 #include "ProtocodusDSP/Filters/Thiran.h"
 #include "ProtocodusDSP/Filters/TptStateVariable.h"
@@ -30,7 +27,12 @@
 #include "ProtocodusDSP/Math/Complex.h"
 #include "ProtocodusDSP/Math/CpuFeatures.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/RandomBits.h"
 #include "ProtocodusDSP/Math/Simd.h"
+#include "ProtocodusDSP/Modal/StringBody.h"
+#include "ProtocodusDSP/Pickups/ContinuousPluckRelease.h"
+#include "ProtocodusDSP/Pickups/GaussianAperture.h"
+#include "ProtocodusDSP/Pickups/PickBendingProfile.h"
 
 #include <algorithm>
 #include <cassert>
@@ -83,25 +85,15 @@ namespace
 namespace math = protocodus::dsp::math;
 namespace filters = protocodus::dsp::filters;
 namespace control = protocodus::dsp::control;
+namespace circuits = protocodus::dsp::circuits;
+namespace modal = protocodus::dsp::modal;
+namespace pickups = protocodus::dsp::pickups;
 constexpr double piDouble = math::kPi;
 constexpr double sqrt2Double = math::kSqrt2;
 
-// Cubic Hermite lookup into the tabulated Gaussian aperture corner kernel
-// q(z) = phi(|z|) - |z|*Phi(-|z|); q(10) < 7.48e-25, below float precision.
 double gaussianUnitCorner(double z) noexcept
 {
-    if (z >= 10.0)
-        return 0.0;
-    const double scaled = z * 64.0;
-    const int index = static_cast<int>(scaled);
-    const double t = scaled - index;
-    const auto& a = gaussianAperture::cornerTable[index];
-    const auto& b = gaussianAperture::cornerTable[index + 1];
-    const double da = a[1] / 64.0;
-    const double db = b[1] / 64.0;
-    const double difference = b[0] - a[0];
-    return a[0] + t * (da + t * (3.0 * difference - 2.0 * da - db
-        + t * (-2.0 * difference + da + db)));
+    return pickups::GaussianUnitCorner(z);
 }
 
 template <typename T>
@@ -260,44 +252,10 @@ constexpr AnchorTransform wideSteelAnchorTransform { 109.0f, 0.900f, 1.28f,
 // same anchor map, without declaring two nearby fitted modes identical.
 float anchorDetune(const AnchorTransform& anchor, float frequency) noexcept
 {
-    const auto& reference = detail::measuredSteelBodyModes;
-    const auto upper = std::lower_bound(reference.begin(), reference.end(), frequency,
-        [] (const auto& mode, float value) { return mode.frequency < value; });
-    std::size_t nearest = static_cast<std::size_t>(upper - reference.begin());
-    if (nearest == reference.size())
-        --nearest;
-    else if (nearest > 0 && double(frequency) * frequency
-        <= double(reference[nearest - 1].frequency) * reference[nearest].frequency)
-        --nearest;
-    const float alternating = (nearest & 1) == 0 ? 1.0f : -1.0f;
-    return 1.0f + alternating * anchor.asymmetry
-        / math::Sqrt(static_cast<float>(nearest + 1));
+    return modal::NearestModeDetune(detail::measuredSteelBodyModes, frequency, anchor.asymmetry);
 }
 
-// Body outline and cavity, in metres: lower-bout width, body length, mean
-// depth, soundhole diameter, and the fraction of the width-by-length
-// rectangle the outline fills (about 0.72 for a waisted guitar plantilla,
-// 0.75 for a dreadnought's squarer shoulders). Manufacturer set-up sheets
-// publish the first three for each body size:
-//   Parlor      Martin Size 0 (13 1/2 x 18 3/8 x 4 1/4 in), the class the
-//               Fender PS-220E belongs to
-//   Auditorium  Martin 000 "Auditorium" (15 x 19 3/8 x 4 1/8 in); Taylor's
-//               Grand Auditorium is a larger take on the same name
-//   Dreadnought Martin D-28 (15 5/8 x 20 x 3 7/8 to 4 7/8 in)
-//   Jumbo       Gibson SJ-200 (17 x 21 x 4 7/8 in)
-// with the 4 in soundhole a steel-string flat-top carries. The outline
-// fractions are estimates read off those outlines, not published figures.
-struct BodyGeometry
-{
-    float width;
-    float length;
-    float depth;
-    float soundhole;
-    float outline;
-
-    constexpr float topArea() const noexcept { return outline * width * length; }
-    constexpr float volume() const noexcept { return topArea() * depth; }
-};
+using modal::BodyGeometry;
 
 constexpr std::array<BodyGeometry, 4> steelStringBodies {{
     { 0.343f, 0.467f, 0.108f, 0.1016f, 0.72f }, // Parlor
@@ -310,219 +268,9 @@ constexpr std::array<BodyGeometry, 4> steelStringBodies {{
 // contact centre.
 constexpr float normalPlanePluckOffset = -0.006f;
 
-// Christensen and Vistisen, "Simple model for low-frequency guitar
-// function", J. Acoust. Soc. Am. 68(3) (1980) 758-766: the top plate is one
-// piston of effective area A_p, mass m_p and stiffness k_p, the soundhole air
-// a plug of area S and mass m_h, and the cavity of volume V the spring
-// mu = rho c^2 / V that couples them. In volume-displacement coordinates
-// q_p = A_p x_p and q_h = S x_h, divided through by mu, the system is
-//     M = diag(1/wa^2, 1/wh^2),  K = [[wp0^2/wa^2 + 1, 1], [1, 1]],
-// with wp0^2 = k_p/m_p the plate alone, wa^2 = mu A_p^2/m_p the cavity spring
-// on the plate and wh^2 = mu S^2/m_h the Helmholtz resonance of the rigid
-// box. Its two modes are the guitar's A0 and T1, and they obey
-//     w-^2 + w+^2 = wp0^2 + wa^2 + wh^2,   w-^2 w+^2 = wp0^2 wh^2,
-// so a measured A0/T1 pair plus the box's own Helmholtz frequency identify
-// the plate's two frequencies, and a different box then gives a different
-// pair. The radiated monopole is the volume velocity q_p' + q_h' for a unit
-// bridge force, whose modal residues follow from the same eigenvectors; the
-// force enters as 1/(mu A_p) = V/(rho c^2 A_p), so a common rho c^2 cancels
-// in every ratio taken here.
-struct LowBodyPair
-{
-    float a0Frequency;
-    float t1Frequency;
-    // |residue| times frequency of each mode in the pressure-per-force
-    // response, which is what scales a discrete pole pair's residue; see
-    // configureBody. Both carry the common 1/(rho c^2) already dropped.
-    float a0Weight;
-    float t1Weight;
-    // Driving-point mobility residues: the plate component squared after
-    // mass normalisation. Geometry and force-coordinate factors cancel in
-    // a material ratio taken on the same box.
-    float a0BridgeWeight;
-    float t1BridgeWeight;
-};
-
-float helmholtzFrequency(const BodyGeometry& body) noexcept
-{
-    // Rigid-walled Helmholtz resonance with Rayleigh's flanged-end correction
-    // of 0.85 r at each face of a 3 mm top.
-    constexpr float soundSpeed = 343.0f;
-    const float radius = 0.5f * body.soundhole;
-    const float area = pi * radius * radius;
-    const float neck = 0.003f + 1.7f * radius;
-    return soundSpeed / twoPi
-        * math::Sqrt(area / (body.volume() * neck));
-}
-
-LowBodyPair coupledLowBodyPair(float plateFrequency, float cavitySpringFrequency,
-                               float helmholtz, float depth) noexcept
-{
-    const double wp0 = twoPi * plateFrequency;
-    const double wa = twoPi * cavitySpringFrequency;
-    const double wh = twoPi * helmholtz;
-    const double sum = wp0 * wp0 + wa * wa + wh * wh;
-    const double product = wp0 * wp0 * wh * wh;
-    const double discriminant = math::Sqrt(std::max(sum * sum - 4.0 * product, 0.0));
-    const double lambdas[] { 0.5 * (sum - discriminant), 0.5 * (sum + discriminant) };
-    LowBodyPair pair {};
-    float* frequencies[] { &pair.a0Frequency, &pair.t1Frequency };
-    float* weights[] { &pair.a0Weight, &pair.t1Weight };
-    float* bridgeWeights[] { &pair.a0BridgeWeight, &pair.t1BridgeWeight };
-    for (int mode = 0; mode < 2; ++mode)
-    {
-        const double lambda = lambdas[mode];
-        // Second row of (K - lambda M) phi = 0 with the hole part taken as 1:
-        // phi_p + (1 - lambda/wh^2) phi_h = 0, then mass-normalise.
-        const double platePart = -(1.0 - lambda / (wh * wh));
-        const double massNorm = math::Sqrt(platePart * platePart / (wa * wa)
-                                          + 1.0 / (wh * wh));
-        const double phiPlate = platePart / massNorm;
-        const double phiHole = 1.0 / massNorm;
-        // Force enters on the plate coordinate as V/A_p = depth; the output is
-        // the sum of both volume velocities.
-        const double residue = (phiPlate + phiHole) * phiPlate * depth;
-        const double frequency = math::Sqrt(lambda) / twoPi;
-        *frequencies[mode] = static_cast<float>(frequency);
-        *weights[mode] = static_cast<float>(math::Abs(residue) * frequency);
-        *bridgeWeights[mode] = static_cast<float>(phiPlate * phiPlate);
-    }
-    return pair;
-}
-
-// What one Shape does to the anchor bank: the A0 group (every mode below
-// 150 Hz) and T1 are retuned and reweighted by the coupled pair, and every
-// plate mode above T1 follows the equal-thickness plate law f ~ 1/A_p with
-// its radiation scaled by the plate area it radiates from. Every factor is
-// exactly 1 for the anchor shape, which is what keeps it bit-identical.
-struct BodyShapeMorph
-{
-    int a0Index { -1 };
-    int t1Index { -1 };
-    // Where a bridge bank's T1 group ends when the same factors are applied
-    // to it: half way (on a log scale) from the measured radiation T1 to the
-    // next radiation mode, so a bridge mode takes the class of the radiation
-    // mode it sits beside. Cut at T1 itself, a bridge T1 fitted a few hertz
-    // above the radiation's would take the plate factor and land a semitone
-    // from the radiation T1 under every Shape but the anchor's.
-    float t1UpperHz { 0.0f };
-    float a0Frequency { 1.0f };
-    float a0Level { 1.0f };
-    float t1Frequency { 1.0f };
-    float t1Level { 1.0f };
-    float plateFrequency { 1.0f };
-    float plateLevel { 1.0f };
-    // Coupled driving-point participation, including the box's V/A_p^2
-    // force-coordinate factor and the material's modal mass.
-    float a0BridgeLevel { 1.0f };
-    float t1BridgeLevel { 1.0f };
-};
+using modal::BodyShapeMorph;
 
 constexpr float lowBodyGroupUpperHz = 150.0f;
-
-BodyShapeMorph bodyShapeMorph(ConstSpan<detail::MeasuredBodyMode> bank,
-                              const AnchorTransform& anchor,
-                              const BodyGeometry& anchorBody,
-                              const BodyGeometry& body) noexcept
-{
-    BodyShapeMorph morph;
-    // A0 is the strongest radiating mode below 150 Hz, T1 the strongest
-    // between there and 260 Hz, read from the measured force paths.
-    const auto weight = [] (const detail::MeasuredBodyMode& mode)
-    {
-        return math::Hypot(mode.leftReal, mode.leftImaginary)
-             + math::Hypot(mode.rightReal, mode.rightImaginary)
-             + math::Hypot(mode.upperReal, mode.upperImaginary);
-    };
-    int a0Index = -1;
-    for (int index = 0; index < static_cast<int>(bank.size()); ++index)
-    {
-        const auto& mode = bank[static_cast<std::size_t>(index)];
-        if (mode.frequency < lowBodyGroupUpperHz)
-        {
-            if (a0Index < 0 || weight(mode) > weight(bank[static_cast<std::size_t>(a0Index)]))
-                a0Index = index;
-        }
-        else if (mode.frequency < 260.0f)
-        {
-            if (morph.t1Index < 0
-                || weight(mode) > weight(bank[static_cast<std::size_t>(morph.t1Index)]))
-                morph.t1Index = index;
-        }
-    }
-    morph.a0Index = a0Index;
-    if (morph.t1Index >= 0)
-    {
-        const float t1 = bank[static_cast<std::size_t>(morph.t1Index)].frequency;
-        float next = std::numeric_limits<float>::infinity();
-        for (const auto& mode : bank)
-            if (mode.frequency > t1)
-                next = std::min(next, mode.frequency);
-        morph.t1UpperHz = math::IsFinite(next) ? math::Sqrt(t1 * next) : t1;
-    }
-    const bool sameBox = body.width == anchorBody.width
-        && body.length == anchorBody.length && body.depth == anchorBody.depth
-        && body.soundhole == anchorBody.soundhole
-        && body.outline == anchorBody.outline;
-    if (a0Index < 0 || morph.t1Index < 0 || sameBox)
-        return morph;
-
-    // The anchor's own pair, as the anchor transform leaves it.
-    const auto anchored = [&] (int index)
-    {
-        const auto& mode = bank[static_cast<std::size_t>(index)];
-        return mode.frequency * anchorModeFactor(anchor, mode.frequency,
-                                                 index == morph.t1Index)
-            * anchorDetune(anchor, mode.frequency);
-    };
-    const float a0 = anchored(a0Index);
-    const float t1 = anchored(morph.t1Index);
-    const float anchorHelmholtz = helmholtzFrequency(anchorBody);
-    // Invert the sum and product identities for the plate's two frequencies.
-    const float plate = a0 * t1 / anchorHelmholtz;
-    const float cavitySpringSquared = a0 * a0 + t1 * t1 - plate * plate
-                                    - anchorHelmholtz * anchorHelmholtz;
-    if (!(cavitySpringSquared > 0.0f))
-        return morph;
-    const float cavitySpring = math::Sqrt(cavitySpringSquared);
-    const float anchorDepth = anchorBody.volume() / anchorBody.topArea();
-    const auto reference = coupledLowBodyPair(plate, cavitySpring,
-                                              anchorHelmholtz, anchorDepth);
-
-    // The target box: the plate keeps its thickness, so its frequencies go as
-    // 1/A_p and its mass as A_p; the cavity spring on it, mu A_p^2 / m_p, then
-    // goes as A_p / V.
-    const float areaRatio = body.topArea() / anchorBody.topArea();
-    const float targetPlate = plate / areaRatio;
-    const float targetSpring = cavitySpring
-        * math::Sqrt((body.topArea() / body.volume())
-                    / (anchorBody.topArea() / anchorBody.volume()));
-    const auto target = coupledLowBodyPair(targetPlate, targetSpring,
-                                           helmholtzFrequency(body),
-                                           body.volume() / body.topArea());
-    morph.a0Frequency = target.a0Frequency / reference.a0Frequency;
-    morph.t1Frequency = target.t1Frequency / reference.t1Frequency;
-    morph.a0Level = target.a0Weight / reference.a0Weight;
-    morph.t1Level = target.t1Weight / reference.t1Weight;
-    // The force-to-plate-velocity residue in volume coordinates is
-    // phi_plate^2 * V/(rho*c^2*A_p^2). Its geometry factor is depth/area;
-    // omitting it kept the bridge's A0/T1 participation fixed while the
-    // radiation and the same coupled eigenvectors moved with Shape.
-    const float bridgeGeometry = (body.depth / anchorBody.depth) / areaRatio;
-    morph.a0BridgeLevel = bridgeGeometry
-        * target.a0BridgeWeight / reference.a0BridgeWeight;
-    morph.t1BridgeLevel = bridgeGeometry
-        * target.t1BridgeWeight / reference.t1BridgeWeight;
-    morph.plateFrequency = 1.0f / areaRatio;
-    // A plate mode's peak pressure per unit bridge force is the same at any
-    // size: its modal mass and its radiating volume velocity both go as A_p.
-    // A mode keeps its continuous residue when its pole moves (configureBody),
-    // and its peak goes as residue over frequency, so the residue goes as the
-    // frequency, 1/A_p. Scaling it by A_p put the peaks at A_p^2: plate
-    // modes 4.7 dB too quiet on the Parlor and 1.6 dB too loud on the Jumbo.
-    morph.plateLevel = 1.0f / areaRatio;
-    return morph;
-}
 
 // The box the anchor describes: the bank is heard unwarped in the
 // Dreadnought slot, where every morph factor is exactly 1.
@@ -682,47 +430,14 @@ BodyShapeMorph bodyConstructionMorph(ConstSpan<detail::MeasuredBodyMode> bank,
                                      const BodyGeometry& body,
                                      BodyMaterial material) noexcept
 {
-    auto morph = bodyShapeMorph(bank, anchor, referenceBody, body);
-    // Preserve every existing Spruce construction, including its exact
-    // floating-point arithmetic and calibrated Shape response.
-    if (material == BodyMaterial::Spruce || morph.a0Index < 0 || morph.t1Index < 0)
-        return morph;
-    const auto wood = woodFactorsFor(material);
-    const auto anchored = [&] (int index)
+    const float plateScale = material == BodyMaterial::Spruce ? 1.0f : woodFactorsFor(material).frequency;
+    const float mass = material == BodyMaterial::Spruce ? 1.0f : woodFactorsFor(material).mass;
+    const auto calibrate = [&] (float frequency, bool isT1) noexcept
     {
-        const auto& mode = bank[static_cast<std::size_t>(index)];
-        return mode.frequency * anchorModeFactor(anchor, mode.frequency,
-                                                 index == morph.t1Index)
-            * anchorDetune(anchor, mode.frequency);
+        return frequency * anchorModeFactor(anchor, frequency, isT1)
+            * anchorDetune(anchor, frequency);
     };
-    const float a0 = anchored(morph.a0Index);
-    const float t1 = anchored(morph.t1Index);
-    const float referenceHelmholtz = helmholtzFrequency(referenceBody);
-    const float plate = a0 * t1 / referenceHelmholtz;
-    const float springSquared = a0 * a0 + t1 * t1 - plate * plate
-        - referenceHelmholtz * referenceHelmholtz;
-    if (!(springSquared > 0.0f))
-        return morph;
-    const float areaRatio = body.topArea() / referenceBody.topArea();
-    const float shapedPlate = plate / areaRatio;
-    const float shapedSpring = math::Sqrt(springSquared)
-        * math::Sqrt((body.topArea() / body.volume())
-                    / (referenceBody.topArea() / referenceBody.volume()));
-    const float helmholtz = helmholtzFrequency(body);
-    const float depth = body.volume() / body.topArea();
-    const auto reference = coupledLowBodyPair(shapedPlate, shapedSpring,
-                                               helmholtz, depth);
-    // The cavity and soundhole do not change when only top material does.
-    // k_p/m_p changes by stiffness/mass; mu*A_p^2/m_p by inverse mass.
-    const auto target = coupledLowBodyPair(shapedPlate * wood.frequency,
-        shapedSpring / math::Sqrt(wood.mass), helmholtz, depth);
-    morph.a0Frequency *= target.a0Frequency / reference.a0Frequency;
-    morph.t1Frequency *= target.t1Frequency / reference.t1Frequency;
-    morph.a0Level *= target.a0Weight / reference.a0Weight;
-    morph.t1Level *= target.t1Weight / reference.t1Weight;
-    morph.a0BridgeLevel *= target.a0BridgeWeight / reference.a0BridgeWeight;
-    morph.t1BridgeLevel *= target.t1BridgeWeight / reference.t1BridgeWeight;
-    return morph;
+    return modal::MorphStringBody<float>(bank, calibrate, referenceBody, body, plateScale, mass);
 }
 
 struct ModalPole
@@ -741,21 +456,13 @@ math::Complex radiationDigitalPole(float frequency, float q, float rate) noexcep
              static_cast<double>(static_cast<float>(pole.Imag())) };
 }
 
-struct MobilityPrototype { double omega, damping; };
+using modal::MobilityPrototype;
 
-// The radiation fit's f is the damped oscillation frequency and Q sets its
-// exponential decay. They are not the natural frequency and Q of a spring-
-// mass oscillator. Inverse-bilinear mapping of its actual digital pole
-// supplies a positive-real velocity/force prototype with exactly that pole:
-// a=2fs(p-1)/(p+1), Y=R*s/(s^2-2Re(a)*s+|a|^2). Since |p|<1, Re(a)<0;
-// PSD residue matrices remain passive, with zero mobility at DC and Nyquist.
 MobilityPrototype radiationMobilityPrototype(float frequency, float q,
                                               float rate) noexcept
 {
     frequency = std::clamp(frequency, 45.0f, 0.46f * rate);
-    const math::Complex pole = radiationDigitalPole(frequency, q, rate);
-    const auto analog = 2.0 * rate * (pole - 1.0) / (pole + 1.0);
-    return { math::Abs(analog), -analog.Real() };
+    return MobilityPrototype::FromPole(radiationDigitalPole(frequency, q, rate), rate);
 }
 
 // One radiation mode's engine pole: the anchor transform, the Shape morph's
@@ -1044,7 +751,7 @@ ModalPole steelOwnBridgePole(std::size_t index,
     {
         auto pole = radiationPole(detail::measuredSteelBodyModes, twin, anchor,
                                   morph, wood, calibration);
-        pole.q = detail::playerLoadedBodyQ(pole.frequency, pole.q, playerLoading);
+        pole.q = modal::PlayerLoadedQ(pole.frequency, pole.q, playerLoading);
         return pole;
     }
     const float lowModeMorph = anchorModeFactor(anchor, source.frequency,
@@ -1056,7 +763,7 @@ ModalPole steelOwnBridgePole(std::size_t index,
         * calibration.bodyFrequencyScale;
     const float q = source.q * detail::steelBridgeUnpairedQRatio[index] * wood.q
         * calibration.bodyQScale;
-    return { frequency, detail::playerLoadedBodyQ(frequency, q, playerLoading) };
+    return { frequency, modal::PlayerLoadedQ(frequency, q, playerLoading) };
 }
 
 // The steel blend (SteelBodyBlend.h). On the Original guitar the bridge is
@@ -1311,7 +1018,7 @@ void visitSteelBlendBridge(float a0, float t1, float plate, float t1UpperHz,
                 anchor, jointMorph, wood, calibration);
             auto placed = steelJointBridgeModes[index];
             placed.frequency = pole.frequency;
-            placed.q = detail::playerLoadedBodyQ(pole.frequency, pole.q, playerLoading);
+            placed.q = modal::PlayerLoadedQ(pole.frequency, pole.q, playerLoading);
             // The class radiationPole gave the twin; a plate mode takes the
             // top's mass as B's do (shapeBridgeMode).
             if (steelJointRadiationModes[static_cast<std::size_t>(source)].frequency
@@ -3146,69 +2853,6 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::StringLoop::bridgeVelocity(
 }
 ACUSTRA_FORCED_INLINE_END
 
-ACUSTRA_FORCED_INLINE_BEGIN
-ACUSTRA_FORCED_INLINE float AcustraEngine::FixedDerivative::process(float input,
-                                              float sampleRateRatio) noexcept
-{
-    history[static_cast<std::size_t>(index)] = input;
-    // sampleRateRatio samples span exactly the 48 kHz reference period, so
-    // this finite difference already has one host-rate-independent scale.
-    const auto rateBits = math::BitsOf(sampleRateRatio);
-    if (!geometryValid || rateBits != geometryRateBits)
-    {
-        const float historyDelay = AcustraEngine::clamp(
-            sampleRateRatio, 0.1f, ACUSTRA_EXTENDED_SAMPLE_RATES ? 16.0f : 8.0f);
-        geometryWhole = static_cast<int>(historyDelay);
-        geometryFraction = historyDelay - static_cast<float>(geometryWhole);
-        geometryRateBits = rateBits;
-        geometryValid = true;
-    }
-    const int whole = geometryWhole;
-    const float fraction = geometryFraction;
-    const auto at = [&] (int samplesAgo)
-    {
-        const unsigned readIndex = (static_cast<unsigned>(index)
-            - static_cast<unsigned>(samplesAgo)) & historyMask;
-        return history[readIndex];
-    };
-    const float first = at(whole);
-    const float delayed = first + fraction * (at(whole + 1) - first);
-    index = static_cast<int>((static_cast<unsigned>(index) + 1) & historyMask);
-    return input - delayed;
-}
-ACUSTRA_FORCED_INLINE_END
-
-float AcustraEngine::FixedDerivative::processAcrossRelease(
-    float input, float sampleRateRatio) noexcept
-{
-    int previous = index - 1;
-    while (previous < 0)
-        previous += static_cast<int>(history.size());
-    const float shift = input - history[static_cast<std::size_t>(previous)];
-    for (auto& value : history)
-        value += shift;
-    return process(input, sampleRateRatio);
-}
-
-float AcustraEngine::FixedDerivative::processAcrossStep(
-    float input, float sampleRateRatio) noexcept
-{
-    int previous = index - 1;
-    while (previous < 0)
-        previous += static_cast<int>(history.size());
-    int earlier = previous - 1;
-    while (earlier < 0)
-        earlier += static_cast<int>(history.size());
-    // Where the wave would have been had nothing stepped: the last two
-    // samples' line carried one sample on.
-    const float extrapolated = 2.0f * history[static_cast<std::size_t>(previous)]
-        - history[static_cast<std::size_t>(earlier)];
-    const float shift = input - extrapolated;
-    for (auto& value : history)
-        value += shift;
-    return process(input, sampleRateRatio);
-}
-
 // The read's tap and Thiran coefficients for a new delay; out of line, so
 // the per-sample read inlines into the loop.
 void AcustraEngine::StringLoop::designReadDelay(float samples) noexcept
@@ -4060,7 +3704,7 @@ void AcustraEngine::prepare(double sampleRate, int)
                 &voice.releaseNoiseTravel })
             travel->history.prepareSize(active);
         for (auto* arrivals : { &voice.repluckArrivals, &voice.tailRepluckArrivals })
-            for (auto& plane : arrivals->wave) plane.prepareSize(2 * active);
+            arrivals->prepareSize(2 * active);
     }
 #endif
     ++voiceConfigurationGeneration_;
@@ -4637,7 +4281,7 @@ std::array<float, 2> AcustraEngine::radiationModePole(
     const auto pole = radiationPole(bank, index, anchor, morph,
         woodFactorsFor(parameters.bodyMaterial), calibration);
     return { pole.frequency,
-             detail::playerLoadedBodyQ(pole.frequency, pole.q, playerLoading) };
+             modal::PlayerLoadedQ(pole.frequency, pole.q, playerLoading) };
 }
 
 WoodPhysicalProperties AcustraEngine::bodyWoodProperties(BodyMaterial material) noexcept
@@ -4825,7 +4469,7 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
             / 120.0f) / 6.0f, 0.0f, 1.0f);
         // A body stays against the player throughout a held note and its
         // release. This fixed passive loss is not a key-up envelope.
-        const float q = detail::playerLoadedBodyQ(engine.frequency, engine.q,
+        const float q = modal::PlayerLoadedQ(engine.frequency, engine.q,
                                                  performanceRealism_.playerBodyLoading);
         const auto pole = radiationDigitalPole(frequency, q, static_cast<float>(sampleRate));
         mode.poleReal = static_cast<float>(pole.Real());
@@ -5467,31 +5111,10 @@ AcustraEngine::bridgeMobilityTable() const noexcept
     if (table.valid && table.key == key)
         return table;
     // The terms as bridgePortMobility computed them in its mode loop.
-    const float bilinear = 2.0f * rate;
     const AnchorTransform& anchor = wideSteelAnchorTransform;
     const auto morph = bodyConstructionMorph(detail::measuredSteelBodyModes, anchor,
         anchorBody(), targetBodyFor(configuredBridgeShape_), configuredBridgeMaterial_);
-    table.count = 0;
-    // One mode's terms; `level` multiplies its residues relative to scale.
-    const auto add = [&] (const detail::MeasuredBridgeMode& measured, float level, bool sharedPole)
-    {
-        if (measured.frequency >= (sharedPole ? 0.46f : 0.45f) * rate)
-            return;
-        auto& mode = table.modes[static_cast<std::size_t>(table.count++)];
-        mode.omega = bilinear * math::Tan(
-            pi * measured.frequency / rate);
-        mode.damping = mode.omega / (2.0f * measured.q);
-        if (sharedPole)
-        {
-            const auto prototype = radiationMobilityPrototype(measured.frequency, measured.q, rate);
-            mode.omega = static_cast<float>(prototype.omega);
-            mode.damping = static_cast<float>(prototype.damping);
-        }
-        mode.heave = measured.heave * level;
-        mode.cross = measured.cross * level;
-        mode.rock = measured.rock * level;
-    };
-    table.ordered = 0;
+    table.Begin(scale);
     visitSteelBlendBridge(bridgeShapeA0_, bridgeShapeT1_, bridgeShapePlate_,
         bridgeShapeT1UpperHz_, anchor, morph,
         steelJointMorph(anchor, configuredBridgeShape_, configuredBridgeMaterial_), wood,
@@ -5499,23 +5122,17 @@ AcustraEngine::bridgeMobilityTable() const noexcept
         [&] (const detail::MeasuredBridgeMode&,
              const detail::MeasuredBridgeMode& measured, float level, bool own, bool sharedPole)
         {
-            add(measured, level, sharedPole);
-            // B's own modes come first and keep their evaluation.
-            if (own)
-                table.ordered = table.count;
+            if (measured.frequency >= (sharedPole ? 0.46f : 0.45f) * rate)
+                return;
+            const auto prototype = sharedPole
+                ? radiationMobilityPrototype(measured.frequency, measured.q, rate)
+                : BridgeMobilityTable::Prewarp(measured.frequency, measured.q, rate);
+            table.Add(prototype, measured.heave * level, measured.cross * level,
+                      measured.rock * level, own);
         });
-    table.scale = scale;
-    table.plate = plate.weight > 0.0f;
-    if (table.plate)
-    {
-        // The floor's 48 kHz prototype, as configureBridge builds it.
-        table.plateOmega = 96000.0f * math::Tan(pi * plate.frequency / 48000.0f);
-        table.plateDamping = table.plateOmega / (2.0f * plate.q);
-        // Its heave and rocking residues, at steel level as configureBridge
-        // builds them.
-        table.plateWeight = plate.weight * scale;
-        table.plateRock = table.plateWeight;
-    }
+    if (plate.weight > 0.0f)
+        table.SetPlate(BridgeMobilityTable::Prewarp(plate.frequency, plate.q, 48000.0f),
+                       plate.weight, plate.weight);
     table.key = key;
     table.valid = true;
     return table;
@@ -5524,108 +5141,10 @@ AcustraEngine::bridgeMobilityTable() const noexcept
 AcustraEngine::PortMobility AcustraEngine::bridgePortMobility(
     float frequency, int stringIndex) const noexcept
 {
-    PortMobility result {};
     if (!bridgeCouplingEnabled_ || !(frequency > 0.0f))
-        return result;
-
-    const float rate = static_cast<float>(sampleRate_);
-    const float bilinear = 2.0f * rate;
-    const float digitalOmega = twoPi * frequency / rate;
-    const math::Complex s(
-        0.0, static_cast<double>(bilinear) * math::Tan(0.5 * static_cast<double>(digitalOmega)));
-    // Each string ends at its own point on the saddle, so it sees its own
-    // combination of the heaving and rocking banks, not one shared driving
-    // point.
-    const float arm = saddleLeverArm(stringIndex);
-    math::Complex mobilityHeave {};
-    math::Complex mobilityCross {};
-    math::Complex mobilityRock {};
-    const auto& table = bridgeMobilityTable();
-    // Both are the same numbers for every mode.
-    const math::Complex scaledS = static_cast<double>(table.scale) * s;
-    const math::Complex sSquared = s * s;
-    for (int index = 0; index < table.ordered; ++index)
-    {
-        const auto& mode = table.modes[static_cast<std::size_t>(index)];
-        const double omega = mode.omega;
-        const double damping = mode.damping;
-        const math::Complex shape = scaledS / (sSquared + 2.0 * damping * s + omega * omega);
-        mobilityHeave += static_cast<double>(mode.heave) * shape;
-        mobilityCross += static_cast<double>(mode.cross) * shape;
-        mobilityRock += static_cast<double>(mode.rock) * shape;
-    }
-    if (table.ordered < table.count)
-    {
-        // The same section at s = jw in real arithmetic: j k / (a + j b) with
-        // k = scale w, a = omega^2 - w^2 and b = 2 damping w is
-        // k (b + j a) / (a^2 + b^2), one real division per mode.
-        const double w = s.Imag();
-        const double k = static_cast<double>(table.scale) * w;
-        double heaveRe = 0.0, heaveIm = 0.0, crossRe = 0.0, crossIm = 0.0;
-        double rockRe = 0.0, rockIm = 0.0;
-        for (int index = table.ordered; index < table.count; ++index)
-        {
-            const auto& mode = table.modes[static_cast<std::size_t>(index)];
-            const double a = static_cast<double>(mode.omega) * mode.omega - w * w;
-            const double b = 2.0 * static_cast<double>(mode.damping) * w;
-            const double gain = k / (a * a + b * b);
-            const double re = gain * b;
-            const double im = gain * a;
-            heaveRe += mode.heave * re;
-            heaveIm += mode.heave * im;
-            crossRe += mode.cross * re;
-            crossIm += mode.cross * im;
-            rockRe += mode.rock * re;
-            rockIm += mode.rock * im;
-        }
-        mobilityHeave += math::Complex(heaveRe, heaveIm);
-        mobilityCross += math::Complex(crossRe, crossIm);
-        mobilityRock += math::Complex(rockRe, rockIm);
-    }
-
-    if (table.plate)
-    {
-        const double omega = table.plateOmega;
-        const double damping = table.plateDamping;
-        const math::Complex shape = s / (sSquared + 2.0 * damping * s + omega * omega);
-        mobilityHeave += static_cast<double>(table.plateWeight) * shape;
-        mobilityRock += static_cast<double>(table.plateRock) * shape;
-    }
-
-    // The string ends on the measured bridge, read at its own point on the
-    // saddle: heave + 2u cross + u^2 rock, with nothing in parallel. A pin
-    // bridge carries both ends of the short segment from the saddle crown to
-    // the pin, so when the bridge heaves or rocks that segment goes with it:
-    // its tension acts along the line through two points of one rigid body
-    // and puts no net force or moment on it, whatever that body's motion.
-    // The archive measured the bridge strung (strings damped), so the
-    // strings' static load is already in the mobility. Until 2026-10-10 the
-    // segment was DAFx-26's fixed-end tail, a spring T/L from the saddle to
-    // ground: that counted the geometry twice, and above each body resonance,
-    // where the body is mass-like, it resonated with the body, so the
-    // strings' conductance peaked 2-3 semitones above A0 and 3-5 above T1 at
-    // 6 to 34 times the bridge's own (Docs/research/saddle-termination-2026-10-10.md).
-    const math::Complex normalMobility = mobilityHeave + 2.0 * static_cast<double>(arm) * mobilityCross
-                                       + static_cast<double>(arm * arm) * mobilityRock;
-    result.normal = { static_cast<float>(normalMobility.Real()),
-                      static_cast<float>(normalMobility.Imag()) };
-    // The parallel polarisation's port is (h/a) times the rocking
-    // (saddleHeightRatio): its own mobility and its transfer mobility to
-    // this string's normal port. Both are zero where neither a measured mode
-    // nor the plate floor (plateConductanceMode) has a rocking residue.
-    const float eta = saddleHeightRatio();
-    if (eta != 0.0f)
-    {
-        const math::Complex transferMobility = -static_cast<double>(eta)
-            * (mobilityCross + static_cast<double>(arm) * mobilityRock);
-        const math::Complex parallelMobility = static_cast<double>(eta * eta) * mobilityRock;
-        result.transfer = { static_cast<float>(transferMobility.Real()),
-                            static_cast<float>(transferMobility.Imag()) };
-        result.parallel = { static_cast<float>(parallelMobility.Real()),
-                            static_cast<float>(parallelMobility.Imag()) };
-    }
-    result.valid = true;
-    return result;
+        return {};
+    return bridgeMobilityTable().Evaluate(frequency, static_cast<float>(sampleRate_),
+        saddleLeverArm(stringIndex), saddleHeightRatio());
 }
 
 // Completed intrinsic fits are shared by real voices and the resting-string
@@ -6575,18 +6094,13 @@ float softPluckGain(float velocity, PickingTechnique technique) noexcept
 
 float xorshiftNoise(std::uint32_t& state) noexcept
 {
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    state = state == 0 ? 0x6d2b79f5u : state;
-    return static_cast<float>(static_cast<std::int32_t>(state))
-         / static_cast<float>(std::numeric_limits<std::int32_t>::max());
+    return math::SignedXorShift32(state);
 }
 
 // A unit-variance draw bounded at +-3: three uniforms on [-1, 1] summed.
 float gestureNormal(std::uint32_t& state) noexcept
 {
-    return xorshiftNoise(state) + xorshiftNoise(state) + xorshiftNoise(state);
+    return math::SignedXorShift32Sum3(state);
 }
 
 // No two shifts of a hand are alike. A player presses a sliding finger
@@ -7384,26 +6898,10 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
                 voice.referencePickDelay[static_cast<std::size_t>(polarisation)]));
             continue;
         }
-        const auto triangleAt = [localPosition] (double phase)
-        {
-            return phase < localPosition
-                ? phase / localPosition
-                : (1.0 - phase) / (1.0 - localPosition);
-        };
-        // Continuous periodic Gaussian contact profile, sigma=aperture:
-        // the same variance as the former [1,4,6,4,1]/16 spatial atoms.
-        // This is a numerical profile candidate, not a measured finger shape.
-        const double sigma = aperture;
-        const double gaussianPi = math::Acos(-1.0);
-        const double cornerScale = 1.0
-            / (static_cast<double>(localPosition) * (1.0 - localPosition));
-        const double epsilon = std::numeric_limits<double>::epsilon();
-        const bool uniformToPrecision = math::Exp(
-            -2.0 * gaussianPi * gaussianPi * sigma * sigma)
-            * cornerScale / 6.0 <= epsilon;
+        const pickups::GaussianPluck pluck(localPosition, aperture);
         // The reset delay is already the exact endpoint-subtracted uniform
         // wave. Avoid evaluating the same constant at every sample.
-        if (uniformToPrecision)
+        if (pluck.Uniform())
             continue;
         if (!(unslipPole > 0.0) && pick && slipPole > 0.0)
         {
@@ -7413,123 +6911,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             pickReferenceSlopeEnergy += bendRest(0.0);
             continue;
         }
-        // q(z)=sigma*phi(|z|/sigma)-|z|*Phi(-|z|/sigma), q''=G-delta.
-        // For R>=1 the four omitted image tails sum to no more than
-        // 4*sigma*(1+sigma)*phi(R)*cornerScale. This R bounds that by epsilon.
-        const double radius = sigma * math::Sqrt(-2.0 * math::Log(
-            epsilon / (4.0 * sigma * (1.0 + sigma) * cornerScale)));
-        const double inverseSigma = 1.0 / sigma;
-        const auto periodicCorner = [&] (double phase)
-        {
-            double sum = 0.0;
-            const int first = static_cast<int>(math::Ceil(phase - radius));
-            const int last = static_cast<int>(math::Floor(phase + radius));
-            for (int image = first; image <= last; ++image)
-            {
-                const double distance = math::Abs(phase - image);
-                sum += sigma * gaussianUnitCorner(distance * inverseSigma);
-            }
-            return sum;
-        };
-        const auto nearestCorner = [&] (double phase)
-        {
-            // The caller's phase is in (-1,1). With radius < 1/2, at most
-            // the nearest periodic image contributes to the existing sum.
-            const double absolute = math::Abs(phase);
-            const double distance = std::min(absolute, 1.0 - absolute);
-            return distance <= radius
-                ? sigma * gaussianUnitCorner(distance * inverseSigma) : 0.0;
-        };
-        // A light touch at the nth node leaves exactly the modes that have a
-        // node there. Averaging the released shape over its n cyclic shifts is
-        // that projection exactly: every harmonic that is a multiple of n
-        // passes at unit gain and every other one cancels. It needs no filter
-        // and no free constant, and the surviving modes keep precisely the
-        // amplitude the pluck gave them - which is why a harmonic comes out
-        // quieter than the stopped note, as one does on a guitar.
-        const auto initialise = [&] (const auto& cornerAt)
-        {
-            const auto smoothedTriangleAt = [&] (double wrapped)
-            {
-                return static_cast<float>(triangleAt(wrapped) + cornerScale
-                    * (cornerAt(wrapped) - cornerAt(wrapped - localPosition)));
-            };
-            const auto releasedAt = [&] (float phase)
-            {
-                // Ordinary pluck phases already lie in [0,1), so neither
-                // triangle nor kernel requires another floor operation.
-                if (modes <= 1)
-                    return smoothedTriangleAt(phase);
-                float sum = 0.0f;
-                for (int shift = 0; shift < modes; ++shift)
-                {
-                    const float shifted = phase + static_cast<float>(shift)
-                                                  / static_cast<float>(modes);
-                    sum += smoothedTriangleAt(static_cast<double>(shifted)
-                                              - math::Floor(shifted));
-                }
-                return sum / static_cast<float>(modes);
-            };
-            const float endpoint = releasedAt(0.0f);
-            // Subtracting a constant changes only DC. Keep the signed wave:
-            // rectification would introduce corners absent from the contact.
-            const auto fillRange = [&] (auto smoothedTag, int first, int last)
-            {
-                constexpr bool smoothed = decltype(smoothedTag)::value;
-                for (int sample = first; sample < last; ++sample)
-                {
-                    const float phase = static_cast<float>(sample)
-                                      / static_cast<float>(length);
-                    const float released = smoothed ? releasedAt(phase)
-                        : static_cast<float>(triangleAt(phase));
-                    const float triangle = released - endpoint;
-                    // reset() establishes writeIndex=0. These samples never
-                    // need the general circular-index wrap operation.
-                    loop.delay[static_cast<std::size_t>(maximumDelaySamples - sample - 1)]
-                        = releasedAmplitude * polarisationGain * triangle;
-                }
-            };
-            if (modes == 1 && radius < 0.5)
-            {
-                // Away from the three corner images, the bounded kernel is
-                // exactly zero and the original triangle is unchanged. Pad
-                // each sample interval to cover float phase-rounding at its
-                // edges; cornerAt retains the exact original radius check.
-                const auto firstAt = [&] (double phase)
-                {
-                    return std::clamp(static_cast<int>(math::Floor(phase * length)) - 1,
-                                      0, length);
-                };
-                const auto lastAt = [&] (double phase)
-                {
-                    return std::clamp(static_cast<int>(math::Ceil(phase * length)) + 2,
-                                      0, length);
-                };
-                const std::array<std::array<int, 2>, 3> supports {{
-                    { 0, lastAt(radius) },
-                    { firstAt(localPosition - radius), lastAt(localPosition + radius) },
-                    { firstAt(1.0 - radius), length }
-                }};
-                int filled = 0;
-                for (const auto& support : supports)
-                {
-                    if (support[0] > filled)
-                        fillRange(std::false_type {}, filled, support[0]);
-                    filled = std::max(filled, support[0]);
-                    if (support[1] > filled)
-                        fillRange(std::true_type {}, filled, support[1]);
-                    filled = std::max(filled, support[1]);
-                }
-            }
-            else
-                fillRange(std::true_type {}, 0, length);
-        };
-        // Specialize outside the sample loop. Broad contacts retain every
-        // periodic image selected by the same analytic tail bound.
-        if (radius < 0.5)
-            initialise(nearestCorner);
-        else
-            initialise(periodicCorner);
+        pluck.Write(loop.delay, length, releasedAmplitude * polarisationGain, modes);
         if (unslipPole > 0.0)
         {
             const auto lineAt = [&loop] (int sample) -> float&
@@ -7624,9 +7006,7 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
         // Reduce force only when that cross term is positive; cancellation
         // may dissipate work, and never boosts a softer stroke. This is a
         // conservative authored work bound, not a fitted hand-force law.
-        if (cross > 0.0 && freshEnergy > 0.0)
-            voice.repluckForceGain = static_cast<float>(freshEnergy
-                / (cross + math::Sqrt(cross * cross + freshEnergy * freshEnergy)));
+        voice.repluckForceGain = filters::RepluckGain(freshEnergy, cross);
         for (int plane = 0; plane < 2; ++plane)
             mergeRepluckLoop(voice.loops[static_cast<std::size_t>(plane)],
                 repluckOldLoops_[static_cast<std::size_t>(plane)], voice.repluckForceGain,
@@ -7898,215 +7278,26 @@ void AcustraEngine::conditionRepluckContact(StringLoop& loop,
                                             float position,
                                             bool stopVelocity, float engagement) noexcept
 {
-    if (!(position > 0.0f && position < 1.0f) || !(engagement > 0.0f))
-        return;
-    const float period = loop.currentDelay;
-    const int length = std::clamp(static_cast<int>(math::Ceil(period)) + 1,
-                                  4, static_cast<int>(loop.delay.size()) - 2);
-    const auto at = [&] (int age) -> float&
-    {
-        return loop.delay[static_cast<std::size_t>(
-            wrapDelayIndex(loop.writeIndex - 1 - age))];
-    };
-    // The same fractional taps as displacementAt: include their complete
-    // read prehistory rather than rounding the period/contact to a grid.
-    const float travel = 0.5f * period * position;
-    const float reflected = period - travel;
-    const int directAge = static_cast<int>(travel);
-    const int reflectedAge = static_cast<int>(reflected);
-    const double directFraction = travel - directAge;
-    const double reflectedFraction = reflected - reflectedAge;
-    std::array<std::array<int, 8>, 2> ages {};
-    std::array<std::array<double, 8>, 2> weights {};
-    ages[0] = { reflectedAge, reflectedAge + 1, directAge, directAge + 1 };
-    weights[0] = { 1.0 - reflectedFraction, reflectedFraction,
-                   -(1.0 - directFraction), -directFraction };
-    // One ideal cyclic advance of the same field, minus its current point
-    // observation, is the local velocity functional in wave/sample units.
-    for (int tap = 0; tap < 4; ++tap)
-    {
-        ages[1][static_cast<std::size_t>(tap)]
-            = (ages[0][static_cast<std::size_t>(tap)] + length - 1) % length;
-        weights[1][static_cast<std::size_t>(tap)]
-            = weights[0][static_cast<std::size_t>(tap)];
-        ages[1][static_cast<std::size_t>(tap + 4)]
-            = ages[0][static_cast<std::size_t>(tap)];
-        weights[1][static_cast<std::size_t>(tap + 4)]
-            = -weights[0][static_cast<std::size_t>(tap)];
-    }
-    const int axes = stopVelocity ? 2 : 1;
-    // Only the fractional observation taps change the integrated contact
-    // weight. Order their event ages once instead of scanning all twelve
-    // taps at every string sample in both passes. Coincident taps still sum
-    // in their original per-axis order, so the constraint and its rounding
-    // are unchanged even when the contact's two sides overlap.
-    struct ContactEvent
-    {
-        int age {};
-        std::array<double, 2> weight {};
-    };
-    std::array<ContactEvent, 12> events {};
-    int eventCount = 0;
-    for (int axis = 0; axis < axes; ++axis)
-        for (int tap = 0; tap < (axis == 0 ? 4 : 8); ++tap)
-        {
-            const int age = ages[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)];
-            if (age < 0 || age >= length)
-                continue;
-            int event = 0;
-            while (event < eventCount && events[static_cast<std::size_t>(event)].age < age)
-                ++event;
-            if (event < eventCount && events[static_cast<std::size_t>(event)].age == age)
-                continue;
-            for (int next = eventCount; next > event; --next)
-                events[static_cast<std::size_t>(next)] = events[static_cast<std::size_t>(next - 1)];
-            events[static_cast<std::size_t>(event)].age = age;
-            ++eventCount;
-        }
-    for (int event = 0; event < eventCount; ++event)
-        for (int axis = 0; axis < axes; ++axis)
-            for (int tap = 0; tap < (axis == 0 ? 4 : 8); ++tap)
-                if (events[static_cast<std::size_t>(event)].age
-                    == ages[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)])
-                    events[static_cast<std::size_t>(event)].weight[static_cast<std::size_t>(axis)]
-                        += weights[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)];
-    const std::array<double, 2> noWeight {};
-    // The static point-force triangle is the ideal string's Green function.
-    // Use its discrete counterpart h: cyclic Laplacian(h) = contactWeight,
-    // so <Ds,Dh> = displacementAt(p). Removing its slope-orthogonal component
-    // makes the retained displacement zero under the hand and gives exactly
-    // E_after = E_before - cross^2/norm before float rounding. The wrap-edge
-    // difference belongs to this norm too. Integrating the sparse contact
-    // weights twice solves h without allocating a delay-sized scratch array.
-    // This is a preceding-hold approximation, not a resolved tool trajectory
-    // or a full string/body energy ledger. Fractional-period discretisation
-    // and copied filter memories remain outside that physical claim. The
-    // ordinary intrinsic string loss still damps uncoupled modes; there is
-    // no second string branch or artificial post-release tail on a merge.
-    std::array<double, 2> firstSlope {}, cross {}, norm {}, cumulativeWeight {},
-                          wave {}, waveSum {};
-    for (int axis = 0; axis < axes; ++axis)
-        for (int tap = 0; tap < (axis == 0 ? 4 : 8); ++tap)
-            firstSlope[static_cast<std::size_t>(axis)]
-                += (length - 1 - ages[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)])
-                    * weights[static_cast<std::size_t>(axis)][static_cast<std::size_t>(tap)] / length;
-    double mixedNorm = 0.0;
-    double previous = at(length - 1);
-    int nextEvent = 0;
-    for (int age = 0; age < length; ++age)
-    {
-        const double current = at(age);
-        for (int axis = 0; axis < axes; ++axis)
-        {
-            const auto a = static_cast<std::size_t>(axis);
-            const double slope = firstSlope[a] - cumulativeWeight[a];
-            cross[a] += (current - previous) * slope;
-            norm[a] += slope * slope;
-            wave[a] += slope;
-            waveSum[a] += wave[a];
-        }
-        mixedNorm += (firstSlope[0] - cumulativeWeight[0])
-                   * (firstSlope[1] - cumulativeWeight[1]);
-        const auto& contactWeight = nextEvent < eventCount
-                && events[static_cast<std::size_t>(nextEvent)].age == age
-            ? events[static_cast<std::size_t>(nextEvent++)].weight : noWeight;
-        for (int axis = 0; axis < axes; ++axis)
-            cumulativeWeight[static_cast<std::size_t>(axis)]
-                += contactWeight[static_cast<std::size_t>(axis)];
-        previous = current;
-    }
-    if (!(norm[0] > 0.0) || !math::IsFinite(cross[0]))
-        return;
-    std::array<double, 2> removed { cross[0] / norm[0], 0.0 };
-    const double determinant = norm[0] * norm[1] - mixedNorm * mixedNorm;
-    if (stopVelocity && determinant > 1.0e-12 * norm[0] * norm[1])
-    {
-        removed[0] = (cross[0] * norm[1] - cross[1] * mixedNorm) / determinant;
-        removed[1] = (cross[1] * norm[0] - cross[0] * mixedNorm) / determinant;
-    }
-    // A compliant catch removes a fraction of the rigid correction. The
-    // slope-energy removed is then (2g - g*g) times the rigid removal.
-    removed[0] *= engagement;
-    removed[1] *= engagement;
-    if (removed[0] == 0.0 && removed[1] == 0.0)
-        return;
-    cumulativeWeight = {};
-    wave = {};
-    nextEvent = 0;
-    for (int age = 0; age < length; ++age)
-    {
-        const auto& contactWeight = nextEvent < eventCount
-                && events[static_cast<std::size_t>(nextEvent)].age == age
-            ? events[static_cast<std::size_t>(nextEvent++)].weight : noWeight;
-        double correction = 0.0;
-        for (int axis = 0; axis < axes; ++axis)
-        {
-            const auto a = static_cast<std::size_t>(axis);
-            wave[a] += firstSlope[a] - cumulativeWeight[a];
-            correction += removed[a] * (wave[a] - waveSum[a] / length);
-            cumulativeWeight[a] += contactWeight[a];
-        }
-        at(age) = static_cast<float>(at(age) - correction);
-    }
-    // The observer should retain the incoming wave's velocity trend rather
-    // than count the imposed displacement constraint as an impact.
-    loop.derivativeCrossesContact = true;
-}
-
-float AcustraEngine::alignedRepluckIncrement(const StringLoop& fresh,
-    const StringLoop& previous, int age) noexcept
-{
-    const float sourceAge = static_cast<float>(age)
-        * fresh.currentDelay / previous.currentDelay;
-    const int whole = static_cast<int>(sourceAge);
-    const float part = sourceAge - whole;
-    const auto at = [&] (int n)
-    {
-        return fresh.delay[static_cast<std::size_t>(
-            wrapDelayIndex(fresh.writeIndex - 1 - n))];
-    };
-    return at(whole) + part * (at(whole + 1) - at(whole));
+    filters::RepluckCycle cycle(loop.delay, loop.writeIndex, loop.currentDelay);
+    if (cycle.Condition(position, stopVelocity, engagement))
+        loop.derivativeCrossesContact = true;
 }
 
 std::array<double, 2> AcustraEngine::repluckIncrementWork(
     const StringLoop& fresh, const StringLoop& previous,
     float* alignedIncrements) noexcept
 {
-    const int length = std::clamp(static_cast<int>(math::Ceil(previous.currentDelay)) + 1,
-                                  4, static_cast<int>(previous.delay.size()) - 2);
-    const auto at = [&] (int age)
-    {
-        return previous.delay[static_cast<std::size_t>(
-            wrapDelayIndex(previous.writeIndex - 1 - age))];
-    };
-    double old = at(length - 1);
-    double increment = alignedRepluckIncrement(fresh, previous, length - 1);
-    std::array<double, 2> result {};
-    for (int age = 0; age < length; ++age)
-    {
-        const double current = at(age);
-        const double next = alignedRepluckIncrement(fresh, previous, age);
-        if (alignedIncrements != nullptr)
-            alignedIncrements[age] = static_cast<float>(next);
-        const double slope = next - increment;
-        result[0] += slope * slope;
-        result[1] += (current - old) * slope;
-        old = current;
-        increment = next;
-    }
-    return result;
+    const filters::RepluckCycle freshCycle(fresh.delay, fresh.writeIndex, fresh.currentDelay);
+    const filters::RepluckCycle previousCycle(previous.delay, previous.writeIndex, previous.currentDelay);
+    return previousCycle.Work(freshCycle, alignedIncrements);
 }
 
 void AcustraEngine::mergeRepluckLoop(StringLoop& fresh, StringLoop& previous,
                                      float gain, const float* alignedIncrements) noexcept
 {
-    const int length = std::clamp(static_cast<int>(math::Ceil(previous.currentDelay)) + 1,
-                                  4, static_cast<int>(previous.delay.size()) - 2);
-    for (int age = 0; age < length; ++age)
-        previous.delay[static_cast<std::size_t>(
-            wrapDelayIndex(previous.writeIndex - 1 - age))]
-            += gain * (alignedIncrements != nullptr ? alignedIncrements[age]
-                : alignedRepluckIncrement(fresh, previous, age));
+    const filters::RepluckCycle freshCycle(fresh.delay, fresh.writeIndex, fresh.currentDelay);
+    filters::RepluckCycle previousCycle(previous.delay, previous.writeIndex, previous.currentDelay);
+    previousCycle.Add(freshCycle, gain, alignedIncrements);
     previous.targetDelay = fresh.targetDelay;
     previous.configuredDelay = fresh.configuredDelay;
     // Keep the already travelling field, its ring phase and every stored
@@ -8114,67 +7305,6 @@ void AcustraEngine::mergeRepluckLoop(StringLoop& fresh, StringLoop& previous,
     // control coefficients without resetting those memories.
     previous.derivativeCrossesContact = true;
     fresh = previous;
-}
-
-void AcustraEngine::RepluckArrivals::clear() noexcept
-{
-    // Only the pending span can hold anything: add() writes inside it and
-    // process() zeroes each slot it reads. Clearing both whole planes was
-    // 128 KB on every note that follows another on its string, and again
-    // when the retained wave retires (cpu-consolidation-2026-11-09.md).
-    for (int offset = 0; offset < remaining; ++offset)
-    {
-        const auto slot = static_cast<std::size_t>((readIndex + offset) % capacity);
-        wave[0][slot] = wave[1][slot] = 0.0f;
-    }
-    readIndex = remaining = 0;
-    overflow = false;
-}
-
-void AcustraEngine::RepluckArrivals::moveTo(RepluckArrivals& retained) noexcept
-{
-    retained.clear();
-    for (int offset = 0; offset < remaining; ++offset)
-    {
-        const auto slot = static_cast<std::size_t>((readIndex + offset) % capacity);
-        for (std::size_t plane = 0; plane < wave.size(); ++plane)
-        {
-            retained.wave[plane][slot] = wave[plane][slot];
-            wave[plane][slot] = 0.0f;
-        }
-    }
-    retained.readIndex = readIndex;
-    retained.remaining = remaining;
-    retained.overflow = overflow;
-    readIndex = remaining = 0;
-    overflow = false;
-}
-
-void AcustraEngine::RepluckArrivals::add(int offset, float normal,
-                                       float parallel) noexcept
-{
-    if (offset >= static_cast<int>(wave[0].size()))
-    {
-        overflow = true;
-        return;
-    }
-    if (normal == 0.0f && parallel == 0.0f)
-        return;
-    const auto slot = static_cast<std::size_t>((readIndex + offset) % capacity);
-    wave[0][slot] += normal;
-    wave[1][slot] += parallel;
-    remaining = std::max(remaining, offset + 1);
-}
-
-std::array<float, 2> AcustraEngine::RepluckArrivals::process() noexcept
-{
-    if (remaining <= 0) return {};
-    const auto slot = static_cast<std::size_t>(readIndex);
-    const std::array<float, 2> result { wave[0][slot], wave[1][slot] };
-    wave[0][slot] = wave[1][slot] = 0.0f;
-    readIndex = (readIndex + 1) % capacity;
-    --remaining;
-    return result;
 }
 
 void AcustraEngine::retainRepluckArrivals(Voice& voice) noexcept
@@ -8812,7 +7942,7 @@ void AcustraEngine::fillContinuousSlipTriangle(int length, double position, int 
     const int count = std::min(length, static_cast<int>(continuousSlipWave_.size()));
     const double period = static_cast<double>(count);
     const double pos = clamp(position, 0.01, 0.95);
-    const detail::ReleasedTriangle triangle(period, pos, std::max(0.0, tauSamples));
+    const pickups::ReleasedTriangle triangle(period, pos, std::max(0.0, tauSamples));
     const auto modeAverage = [modes] (double basePhase, const auto& evaluate) noexcept
     {
         if (modes <= 1)
@@ -8857,10 +7987,10 @@ void AcustraEngine::fillContinuousSlipTriangle(int length, double position, int 
     {
         const double phase = static_cast<double>(sample) / period;
         if (modes <= 1)
-            return triangle.atTime(static_cast<double>(sample));
+            return triangle.AtTime(static_cast<double>(sample));
         return modeAverage(phase, [&triangle] (double p) noexcept
         {
-            return triangle.atPhase(p);
+            return triangle.AtPhase(p);
         });
     };
     const double endpoint = triangleAt(0) + continuousSlipCorner_[0];
@@ -9434,12 +8564,12 @@ void AcustraEngine::applyPickBendingCompliance(StringLoop& loop, int length,
     const double cornerA = 0.5 * p;
     const double cornerB = 1.0 - 0.5 * p;
     const double scale = -static_cast<double>(height) / (p * (1.0 - p));
-    const pickBending::Profile profile(std::max(static_cast<double>(aperture), 1.0e-9), width);
+    const pickups::PickBendingProfile profile(std::max(static_cast<double>(aperture), 1.0e-9), width);
     const auto increment = [&] (int sample)
     {
         const double phase = static_cast<float>(sample - 1) / static_cast<float>(length)
             - 0.5f * position;
-        return scale * (profile.corner(phase - cornerA) - profile.corner(phase - cornerB));
+        return scale * (profile.Corner(phase - cornerA) - profile.Corner(phase - cornerB));
     };
     // At fixed hand force the static saddle reaction is unchanged,
     // while bending rounds the released displacement near the contact.
@@ -11684,86 +10814,6 @@ void AcustraEngine::setSympatheticStringsEnabled(bool enabled) noexcept
     ++voiceConfigurationGeneration_;
 }
 
-void AcustraEngine::ContactTravel::reset(float directDelay,
-                                         float nutDelay) noexcept
-{
-    history.fill(0.0f);
-    writeIndex = 0;
-    historyLength = historyRemaining = 0;
-    active = false;
-    const std::array<float, 2> delays { directDelay, nutDelay };
-    for (std::size_t i = 0; i < taps.size(); ++i)
-    {
-        auto& tap = taps[i];
-        tap = {};
-        const double delay = std::clamp(static_cast<double>(delays[i]),
-            0.0, static_cast<double>(history.size() - 3));
-        // The existing second-order Thiran convention is stable for its
-        // residual delay >=1.1. Very short causal paths need first order.
-        if (delay >= 1.1)
-        {
-            tap.whole = filters::Thiran2DelayAnchor(delay);
-            tap.order = 2;
-            filters::Thiran2Coefficients(delay - tap.whole, tap.a1, tap.a2);
-        }
-        else if (delay > 1.0e-8)
-        {
-            tap.order = 1;
-            tap.a1 = filters::Thiran1Coefficient(delay);
-        }
-        historyLength = std::max(historyLength, tap.whole + tap.order + 1);
-    }
-}
-
-std::array<float, 2> AcustraEngine::ContactTravel::process(float source) noexcept
-{
-    if (source != 0.0f)
-    {
-        active = true;
-        historyRemaining = historyLength;
-    }
-    if (!active)
-        return {};
-    history[static_cast<std::size_t>(writeIndex)] = source;
-    std::array<float, 2> result {};
-    for (std::size_t i = 0; i < taps.size(); ++i)
-    {
-        auto& tap = taps[i];
-        const auto at = [&] (int lag)
-        {
-            return static_cast<double>(history[static_cast<std::size_t>(
-                wrapDelayIndex(writeIndex - lag))]);
-        };
-        double value = at(tap.whole);
-        if (tap.order == 2)
-            value = tap.a2 * value + tap.a1 * at(tap.whole + 1)
-                + at(tap.whole + 2) - tap.a1 * tap.y1 - tap.a2 * tap.y2;
-        else if (tap.order == 1)
-            value = tap.a1 * value + at(1) - tap.a1 * tap.y1;
-        tap.y2 = tap.y1;
-        tap.y1 = value;
-        result[i] = static_cast<float>(value);
-    }
-    writeIndex = (writeIndex + 1) % maximumDelaySamples;
-    if (historyRemaining > 0)
-        --historyRemaining;
-    if (historyRemaining == 0)
-    {
-        // No delayed input remains. In this fixed Thiran domain the absolute
-        // feedback coefficient sum is <1, so states below this bound can
-        // never produce another nonzero float sample. Retire without an
-        // audible threshold or changing the held-note waveform.
-        constexpr double silent = 0.25 * std::numeric_limits<float>::denorm_min();
-        bool silentState = true;
-        for (const auto& tap : taps)
-            silentState = silentState && math::Abs(tap.y1) <= silent
-                                      && math::Abs(tap.y2) <= silent;
-        if (silentState)
-            active = false;
-    }
-    return result;
-}
-
 bool AcustraEngine::ContactTravel::fractionalQuiet(double bound) const noexcept
 {
     if (historyRemaining != 0)
@@ -11785,25 +10835,15 @@ std::array<float, 2> AcustraEngine::ContactTravel::processFractional(float sourc
         return {};
     const auto at = [&] (int lag)
     {
-        return static_cast<double>(history[static_cast<std::size_t>(
-            wrapDelayIndex(writeIndex - lag))]);
+        return history[static_cast<std::size_t>(
+            wrapDelayIndex(writeIndex - lag))];
     };
-    const double x1 = at(1), x2 = at(2);
+    const float x1 = at(1), x2 = at(2);
     history[static_cast<std::size_t>(writeIndex)] = source;
-    std::array<float, 2> result {};
-    for (std::size_t i = 0; i < taps.size(); ++i)
-    {
-        auto& tap = taps[i];
-        double value = source;
-        if (tap.order == 2)
-            value = tap.a2 * value + tap.a1 * x1 + x2
-                - tap.a1 * tap.y1 - tap.a2 * tap.y2;
-        else if (tap.order == 1)
-            value = tap.a1 * value + x1 - tap.a1 * tap.y1;
-        tap.y2 = tap.y1;
-        tap.y1 = value;
-        result[i] = static_cast<float>(value);
-    }
+    const std::array<float, 2> result {
+        taps[0].Process(source, x1, x2),
+        taps[1].Process(source, x1, x2)
+    };
     writeIndex = (writeIndex + 1) % maximumDelaySamples;
     if (historyRemaining > 0)
         --historyRemaining;
@@ -12670,324 +11710,6 @@ ACUSTRA_NOINLINE void AcustraEngine::addReleaseNoise(
     }
 }
 
-namespace
-{
-// The interior cells [first, end) of the unheld slope sum in
-// renderStringAxialForce: cell k reads the outgoing wave's sample k strides
-// back and the returning wave at its own age, and adds the square of the two
-// waves' slopes over the cell. `outgoing`, `returning` and `sum` carry the
-// previous cell's reads and the running sum in and out. Four cells are
-// evaluated at once and accumulated across two independent four-lane partial
-// sums so adjacent groups do not serialize on a scalar FMA chain.
-void sumAxialCells(const float* line, unsigned mask, unsigned newest,
-                   int stride, int first, int end, float period,
-                   float returningSpan, float outgoingScale,
-                   float returningScale, float& outgoing, float& returning,
-                   float& sum, AxialCellTable& table) noexcept
-{
-    const auto interpolate = [line, mask, newest] (int whole, float part)
-    {
-        const unsigned at = newest - static_cast<unsigned>(whole);
-        const float a = line[at & mask];
-        const float b = line[(at - 1u) & mask];
-        return a + part * (b - a);
-    };
-    const auto returningCell = [&] (int index)
-    {
-        const float age = period - returningSpan * static_cast<float>(index);
-        const int whole = static_cast<int>(age);
-        return interpolate(whole, age - static_cast<float>(whole));
-    };
-    int cell = first;
-#if (defined(JUKEBOX_SDK) || defined(__aarch64__) || defined(__ARM_NEON) \
-    || (defined(__SSE2__) && defined(__x86_64__))) \
-    && (defined(__clang__) || defined(__GNUC__))
-    typedef float Floats __attribute__((vector_size(16), aligned(4), may_alias));
-    typedef float Float2 __attribute__((vector_size(8), aligned(4), may_alias));
-    typedef int Ints __attribute__((vector_size(16), aligned(4), may_alias));
-    if (end - cell >= 4)
-    {
-        const Floats periodV = { period, period, period, period };
-        const Floats spanV = { returningSpan, returningSpan, returningSpan,
-                               returningSpan };
-        const Floats outgoingScaleV = { outgoingScale, outgoingScale,
-                                        outgoingScale, outgoingScale };
-        const Floats returningScaleV = { returningScale, returningScale,
-                                         returningScale, returningScale };
-        const Floats four = { 4.0f, 4.0f, 4.0f, 4.0f };
-        Floats cells = { static_cast<float>(cell), static_cast<float>(cell + 1),
-                         static_cast<float>(cell + 2), static_cast<float>(cell + 3) };
-        Floats outgoingCarry = { 0.0f, 0.0f, 0.0f, outgoing };
-        Floats returningCarry = { 0.0f, 0.0f, 0.0f, returning };
-        Floats partial0 = { 0.0f, 0.0f, 0.0f, 0.0f };
-        Floats partial1 = { 0.0f, 0.0f, 0.0f, 0.0f };
-#if defined(__has_builtin)
-#if __has_builtin(__builtin_shufflevector)
-#define ACUSTRA_AXIAL_SHUFFLE 1
-#endif
-#endif
-        // Mostly the cells' reads lie in one unbroken run of the ring, up
-        // to `newest`: read them there without masking. The deepest is the
-        // outgoing wave's last full group, or the returning wave's first
-        // tap and the sample before it; the shallowest the returning wave's
-        // last tap, which must not reach past `newest`. The bounds carry a
-        // sample's margin. Same reads, same arithmetic.
-        const int groups = (end - cell) / 4;
-        const int lastCell = cell + 4 * groups - 1;
-        const float deepestReturning = period - returningSpan * static_cast<float>(cell);
-        const float shallowestReturning = period - returningSpan * static_cast<float>(lastCell);
-        if (newest <= mask && shallowestReturning >= 1.0f
-            && deepestReturning + 3.0f <= static_cast<float>(newest)
-            && static_cast<unsigned>(lastCell * stride) <= newest)
-        {
-            const float* const head = line + newest;
-            // A loop whose period and span hold their bits reads its cells'
-            // ages and weights from the table (AxialCellTable), which the
-            // arithmetic below records the first sample of a new key; the
-            // sum is the same.
-            bool tabled = false, record = false;
-            if (first == 1 && 4 * groups <= AxialCellTable::capacity)
-            {
-                const auto periodBits = math::BitsOf(period);
-                const auto spanBits = math::BitsOf(returningSpan);
-                if (table.periodBits == periodBits && table.spanBits == spanBits
-                    && table.filled >= 4 * groups)
-                    tabled = true;
-                else
-                {
-                    table.periodBits = periodBits;
-                    table.spanBits = spanBits;
-                    table.filled = 4 * groups;
-                    record = true;
-                }
-            }
-            std::int32_t* tableBack = table.back.data();
-            float* tablePart = table.part.data();
-            const auto runContiguous = [&] (auto fixedStride, auto fromTable) noexcept
-            {
-                constexpr int fixed = decltype(fixedStride)::value;
-                constexpr bool read = decltype(fromTable)::value;
-                const int step = fixed > 0 ? fixed : stride;
-                const float* outgoingAt = head - cell * step;
-                const std::ptrdiff_t outgoingAdvance = -4 * static_cast<std::ptrdiff_t>(step);
-                const auto stepContiguous = [&] (Floats& targetPartial) noexcept
-                {
-                    Floats part;
-                    std::ptrdiff_t back[4];
-                    if constexpr (read)
-                    {
-                        __builtin_memcpy(&part, tablePart, sizeof(Floats));
-                        for (int lane = 0; lane < 4; ++lane)
-                            back[lane] = tableBack[lane];
-                        tablePart += 4;
-                        tableBack += 4;
-                    }
-                    else
-                    {
-                        const Floats age = periodV - spanV * cells;
-                        const Ints whole = __builtin_convertvector(age, Ints);
-                        part = age - __builtin_convertvector(whole, Floats);
-                        const Ints negated = -whole;
-                        for (int lane = 0; lane < 4; ++lane)
-                            back[lane] = negated[lane];
-                        if (record)
-                        {
-                            __builtin_memcpy(tablePart, &part, sizeof(Floats));
-                            __builtin_memcpy(tableBack, &negated, sizeof(Ints));
-                            tablePart += 4;
-                            tableBack += 4;
-                        }
-                    }
-#ifdef ACUSTRA_AXIAL_SHUFFLE
-                    Float2 p0, p1, p2, p3;
-                    __builtin_memcpy(&p0, head - 1 + back[0], sizeof(Float2));
-                    __builtin_memcpy(&p1, head - 1 + back[1], sizeof(Float2));
-                    __builtin_memcpy(&p2, head - 1 + back[2], sizeof(Float2));
-                    __builtin_memcpy(&p3, head - 1 + back[3], sizeof(Float2));
-                    const Floats p01 = __builtin_shufflevector(p0, p1, 0, 1, 2, 3);
-                    const Floats p23 = __builtin_shufflevector(p2, p3, 0, 1, 2, 3);
-                    const Floats b = __builtin_shufflevector(p01, p23, 0, 2, 4, 6);
-                    const Floats a = __builtin_shufflevector(p01, p23, 1, 3, 5, 7);
-                    Floats nextOutgoing;
-                    if constexpr (fixed == 1)
-                    {
-                        Floats raw;
-                        __builtin_memcpy(&raw, outgoingAt - 3, sizeof(Floats));
-                        nextOutgoing = __builtin_shufflevector(raw, raw, 3, 2, 1, 0);
-                    }
-                    else if constexpr (fixed == 2)
-                    {
-                        Floats lo, hi;
-                        __builtin_memcpy(&lo, outgoingAt - 6, sizeof(Floats));
-                        __builtin_memcpy(&hi, outgoingAt - 3, sizeof(Floats));
-                        nextOutgoing = __builtin_shufflevector(hi, lo, 3, 1, 6, 4);
-                    }
-                    else if constexpr (fixed == 3)
-                    {
-                        Floats v0, v1;
-                        __builtin_memcpy(&v0, outgoingAt - 9, sizeof(Floats));
-                        __builtin_memcpy(&v1, outgoingAt - 3, sizeof(Floats));
-                        nextOutgoing = __builtin_shufflevector(v1, v0, 3, 0, 7, 4);
-                    }
-                    else
-                    {
-                        nextOutgoing = Floats { outgoingAt[0], outgoingAt[-step],
-                                                outgoingAt[-2 * step],
-                                                outgoingAt[-3 * step] };
-                    }
-                    const Floats nextReturning = a + part * (b - a);
-                    const Floats previousOutgoing
-                        = __builtin_shufflevector(outgoingCarry, nextOutgoing, 3, 4, 5, 6);
-                    const Floats previousReturning
-                        = __builtin_shufflevector(returningCarry, nextReturning, 3, 4, 5, 6);
-#else
-                    const Floats a = { head[back[0]], head[back[1]],
-                                       head[back[2]], head[back[3]] };
-                    const Floats b = { head[back[0] - 1], head[back[1] - 1],
-                                       head[back[2] - 1], head[back[3] - 1] };
-                    const Floats nextReturning = a + part * (b - a);
-                    const Floats nextOutgoing = { outgoingAt[0], outgoingAt[-step],
-                                                  outgoingAt[-2 * step],
-                                                  outgoingAt[-3 * step] };
-                    const Floats previousOutgoing = { outgoingCarry[3], nextOutgoing[0],
-                                                      nextOutgoing[1], nextOutgoing[2] };
-                    const Floats previousReturning = { returningCarry[3], nextReturning[0],
-                                                       nextReturning[1], nextReturning[2] };
-#endif
-                    const Floats slope = (nextOutgoing - previousOutgoing) * outgoingScaleV
-                        + (nextReturning - previousReturning) * returningScaleV;
-                    targetPartial += slope * slope;
-                    outgoingCarry = nextOutgoing;
-                    returningCarry = nextReturning;
-                    // Read from the table, the cells' positions are not
-                    // needed here: kept out of the loop, they leave it
-                    // registers to work in.
-                    if constexpr (!read)
-                        cells += four;
-                    outgoingAt += outgoingAdvance;
-                };
-                int group = 0;
-                for (; group + 1 < groups; group += 2)
-                {
-                    stepContiguous(partial0);
-                    stepContiguous(partial1);
-                }
-                if (group < groups)
-                    stepContiguous(partial0);
-                cell += 4 * groups;
-                if constexpr (read)
-                    cells = Floats { static_cast<float>(cell), static_cast<float>(cell + 1),
-                                     static_cast<float>(cell + 2), static_cast<float>(cell + 3) };
-            };
-            const auto runStride = [&] (auto fromTable) noexcept
-            {
-                if (stride == 1)
-                    runContiguous(std::integral_constant<int, 1> {}, fromTable);
-                else if (stride == 2)
-                    runContiguous(std::integral_constant<int, 2> {}, fromTable);
-                else if (stride == 3)
-                    runContiguous(std::integral_constant<int, 3> {}, fromTable);
-                else
-                    runContiguous(std::integral_constant<int, 0> {}, fromTable);
-            };
-            if (tabled)
-                runStride(std::true_type {});
-            else
-                runStride(std::false_type {});
-        }
-        for (int maskedGroup = 0; end - cell >= 4; cell += 4, ++maskedGroup)
-        {
-            const Floats age = periodV - spanV * cells;
-            const Ints whole = __builtin_convertvector(age, Ints);
-            const Floats part = age - __builtin_convertvector(whole, Floats);
-            unsigned at[4];
-            for (int lane = 0; lane < 4; ++lane)
-                at[lane] = newest - static_cast<unsigned>(whole[lane]);
-            const Floats a = { line[at[0] & mask], line[at[1] & mask],
-                               line[at[2] & mask], line[at[3] & mask] };
-            const Floats b = { line[(at[0] - 1u) & mask], line[(at[1] - 1u) & mask],
-                               line[(at[2] - 1u) & mask], line[(at[3] - 1u) & mask] };
-            const Floats nextReturning = a + part * (b - a);
-            const auto out = [line, mask, newest, stride] (int k)
-            {
-                return line[(newest - static_cast<unsigned>(k * stride)) & mask];
-            };
-            const Floats nextOutgoing = { out(cell), out(cell + 1),
-                                          out(cell + 2), out(cell + 3) };
-#ifdef ACUSTRA_AXIAL_SHUFFLE
-            const Floats previousOutgoing
-                = __builtin_shufflevector(outgoingCarry, nextOutgoing, 3, 4, 5, 6);
-            const Floats previousReturning
-                = __builtin_shufflevector(returningCarry, nextReturning, 3, 4, 5, 6);
-#else
-            const Floats previousOutgoing = { outgoingCarry[3], nextOutgoing[0],
-                                              nextOutgoing[1], nextOutgoing[2] };
-            const Floats previousReturning = { returningCarry[3], nextReturning[0],
-                                               nextReturning[1], nextReturning[2] };
-#endif
-            const Floats slope = (nextOutgoing - previousOutgoing) * outgoingScaleV
-                + (nextReturning - previousReturning) * returningScaleV;
-            if ((maskedGroup & 1) == 0)
-                partial0 += slope * slope;
-            else
-                partial1 += slope * slope;
-            outgoingCarry = nextOutgoing;
-            returningCarry = nextReturning;
-            cells += four;
-        }
-#ifdef ACUSTRA_AXIAL_SHUFFLE
-#undef ACUSTRA_AXIAL_SHUFFLE
-#endif
-        outgoing = outgoingCarry[3];
-        returning = returningCarry[3];
-        const Floats partial = partial0 + partial1;
-        sum += (partial[0] + partial[1]) + (partial[2] + partial[3]);
-    }
-    const auto& readReturning = returningCell;
-#else
-    // The scalar backend uses the same exact period/span key. Only the tap
-    // address and weight are cached; this loop retains its own sum order.
-    const int count = end - first;
-    const bool cacheable = first == 1 && count > 0 && count <= AxialCellTable::capacity;
-    if (cacheable)
-    {
-        const auto periodBits = math::BitsOf(period);
-        const auto spanBits = math::BitsOf(returningSpan);
-        if (table.periodBits != periodBits || table.spanBits != spanBits || table.filled < count)
-        {
-            table.periodBits = periodBits;
-            table.spanBits = spanBits;
-            table.filled = count;
-            for (int index = first; index < end; ++index)
-            {
-                const float age = period - returningSpan * static_cast<float>(index);
-                const int whole = static_cast<int>(age);
-                table.back[index - 1] = -whole;
-                table.part[index - 1] = age - static_cast<float>(whole);
-            }
-        }
-    }
-    const auto readReturning = [&] (int index)
-    {
-        if (!cacheable)
-            return returningCell(index);
-        return interpolate(-table.back[index - 1], table.part[index - 1]);
-    };
-#endif
-    for (; cell < end; ++cell)
-    {
-        const float nextOutgoing = line[(newest
-            - static_cast<unsigned>(cell * stride)) & mask];
-        const float nextReturning = readReturning(cell);
-        const float slope = (nextOutgoing - outgoing) * outgoingScale
-            + (nextReturning - returning) * returningScale;
-        sum += slope * slope;
-        outgoing = nextOutgoing;
-        returning = nextReturning;
-    }
-}
-} // namespace
-
 // The string's own lengthwise force at the saddle. A string stretched by its
 // own vibration carries the tension
 //     tau = EA xi_x + beta y_x^2,   beta = (EA - T) / 2,
@@ -13093,163 +11815,12 @@ ACUSTRA_NOINLINE void AcustraEngine::redesignStringAxialForce(
     const double linearMass = static_cast<double>(steelTensionNewtons[index])
         / (standardSpeed * standardSpeed);
     const double rigidity = static_cast<double>(stringAxialRigidity(stringIndex));
-    const double speed = math::Sqrt(rigidity / linearMass);
-    const double fundamental = speed / (2.0 * static_cast<double>(length));
-    const double beta = 0.5 * (rigidity - static_cast<double>(tension));
-    const double rate = sampleRate_;
-    const double cutoff = std::min(fundamental, 5000.0);
-    // Two cells per period of the cut-off, its Nyquist rate: a numerical
-    // convention, not a property of the string. Four cells were kept by ear on
-    // 2026-11-09; on 1.9.61 the owner heard no difference from two and took
-    // them for the CPU (Docs/decisions.md, 2026-11-17).
-    axial.stride = std::max(1, static_cast<int>(math::Floor(rate / (2.0 * cutoff))));
-    axial.outgoingScale = -1.0f / static_cast<float>(axial.stride);
-    // Preserve the established force bandwidth and smoothing of a ring
-    // redesign. This output filter is not the source's anti-alias filter:
-    // the former fs/stride fold is prevented by evaluating F at every host
-    // sample. Squaring above the host Nyquist can still alias; neither this
-    // band nor the spatial cell average claims to remove that residual.
-    axial.banded = axial.stride > 1;
-    if (axial.banded)
-    {
-        const double omega = 2.0 * piDouble * 2.0 * cutoff / rate;
-        const double cosine = math::Cos(omega);
-        constexpr double quality[] { 0.50979557910415918, 0.60134488693504529,
-                                     0.89997622313641570, 2.5629154477415059 };
-        for (std::size_t section = 0; section < axial.band.size(); ++section)
-        {
-            const double alpha = math::Sin(omega) / (2.0 * quality[section]);
-            const double norm = 1.0 / (1.0 + alpha);
-            const double edge = 0.5 * (1.0 - cosine) * norm;
-            axial.band[section] = { static_cast<float>(edge),
-                                    static_cast<float>(2.0 * edge),
-                                    static_cast<float>(edge),
-                                    static_cast<float>(-2.0 * cosine * norm),
-                                    static_cast<float>((1.0 - alpha) * norm) };
-        }
-    }
-    const double roundTrip = rate / fundamental;
-    axial.roundTrip = static_cast<float>(roundTrip);
-    const double displacement = static_cast<double>(excursion);
+    const filters::AxialString string {
+        length, tension, linearMass, rigidity, excursion, loss };
+    axial.Design(sampleRate_, string, performanceRealism_.axialWaves,
+                 filters::AxialTuning::ExactSingleMode, 0.1);
     axial.forceScale = static_cast<float>(-static_cast<double>(breakAngleProjection)
         / piezoNewtonsPerUnit_);
-    // The source per unit of D times the line's sum of squared cell slopes:
-    // F in square metres per metre is d^2 (D / 2L) times that sum.
-    const double perStretch = displacement * displacement
-        / (2.0 * static_cast<double>(length));
-    // Mode m loses pi m eta per round trip, a constant loss angle.
-    const double eta = std::max(static_cast<double>(loss), 0.0);
-    if (!performanceRealism_.axialWaves)
-    {
-        // The whole string at once: tau = beta F / 2L, F twice Q, with its
-        // slow drift taken out at the first mode's decay rate.
-        axial.stretchScale = static_cast<float>(beta / (2.0 * static_cast<double>(length))
-            * perStretch);
-        axial.lossPole = static_cast<float>(math::Exp(-piDouble * eta * fundamental / rate));
-        axial.lossGain = 0.0f;
-        return;
-    }
-    axial.stretchScale = static_cast<float>(beta * rate / speed * perStretch);
-    // The loss as one pole b / (1 - a z^-1) meeting the first two modes'
-    // loss exactly: (r1 - r2) a^2 - 2 (r1 c1 - r2 c2) a + (r1 - r2) = 0 for
-    // |H|^2 = r_m at omega_m = 2 pi m f1 / fs. Its roots are reciprocal, so
-    // the smaller is inside the unit circle.
-    const double omega = 2.0 * piDouble * fundamental / rate;
-    const double r1 = math::Exp(-2.0 * piDouble * eta);
-    const double r2 = math::Exp(-4.0 * piDouble * eta);
-    double pole = 0.0;
-    if (2.0 * omega < piDouble && r1 > r2)
-    {
-        const double c1 = math::Cos(omega);
-        const double c2 = math::Cos(2.0 * omega);
-        const double p = r1 * c1 - r2 * c2;
-        const double q = r1 - r2;
-        const double discriminant = p * p - q * q;
-        if (discriminant > 0.0)
-            pole = (p - math::Sqrt(discriminant)) / q;
-        if (!(math::Abs(pole) < 1.0))
-            pole = 0.0;
-    }
-    double gain = math::Sqrt(r1 * (1.0 - 2.0 * pole * math::Cos(omega) + pole * pole));
-    // A stable one-pole section can still amplify the closed axial ring:
-    // its whole-band peak is b/(1-|a|), at DC for this positive pole. The
-    // two-mode fit is passive only when r1*(1+2*cos(omega)) >= 1; merely
-    // putting the second mode below Nyquist is insufficient. At 11025 Hz,
-    // Open G string 3 had stored b/(1-a)=1.004616 and a closed-loop pole
-    // 1.0010143, causing a growing force after release. Test the stored
-    // float coefficients as well, so rounding cannot make a valid fit active.
-    // Reuse the pole-free fallback already used when the second mode cannot
-    // be represented: preserve the first mode's loss, flat above it. Its
-    // second-mode power attenuation is r1 instead of r1*r1 (half the target
-    // logarithmic loss per traversal). No new loss parameter is introduced.
-    // A zero loss angle
-    // remains exactly lossless; all authored positive losses are dissipative.
-    //
-    // A fit can also be passive by a hair. At 48 kHz and eta 0.168 the open
-    // G string's (f1 2703 Hz) stored b/(1-a) = 0.999771: the ring kept a
-    // stroke's static stretch for 1.6 s and gave it back as a 4 to 16 Hz
-    // drift, -67 dBFS a second after a palm-muted strum, where 44.1 and
-    // 96 kHz gave none. The fit pins only the first two modes, so what it
-    // does to the static term is an accident of the rate. Keep the fit only
-    // while that term leaks within staticLeakSeconds, f1 (1 - b/(1-a)) per
-    // second: a numerical convention, not a property of the string. Every
-    // other fit at 44.1, 48 and 96 kHz leaks within 88 ms.
-    constexpr double staticLeakSeconds = 0.1;
-    const double storedPole = static_cast<float>(pole);
-    const double storedGain = static_cast<float>(gain);
-    if (!(gain < 1.0 - math::Abs(pole))
-        || !(math::Abs(storedPole) + math::Abs(storedGain) < 1.0)
-        || !(fundamental * (1.0 - storedGain / (1.0 - storedPole))
-             * staticLeakSeconds >= 1.0))
-    {
-        pole = 0.0;
-        gain = math::Sqrt(r1);
-    }
-    axial.lossPole = static_cast<float>(pole);
-    axial.lossGain = static_cast<float>(gain);
-    // The ring's whole delay, the Thiran allpass and the loss together give
-    // the round trip at the first mode.
-    if (2.0 * omega >= piDouble && omega < piDouble)
-    {
-        // Only the first mode fits below Nyquist, so the loss is scalar.
-        // A first-order allpass supplies at most pi radians of phase delay.
-        // Use at least two whole samples: one would ask it for more than pi.
-        const int whole = std::max(2, static_cast<int>(math::Floor(roundTrip - 0.5)));
-        const double phase = (roundTrip - static_cast<double>(whole)) * omega;
-        // Solve arg((a + z^-1) / (1 + a*z^-1)) = -phase at this frequency.
-        const float a = static_cast<float>(math::Sin(0.5 * (omega - phase))
-            / math::Sin(0.5 * (omega + phase)));
-        // If a rounds to unity near Nyquist, use the same whole-sample
-        // delay with an ordinary one-sample allpass and no marginal pole.
-        axial.ringDelay = a < 1.0f ? whole : whole - 1;
-        axial.thiran = a < 1.0f ? a : 0.0f;
-        return;
-    }
-    // Refine the fractional delay for the existing two-mode fit.
-    const auto phaseDelay = [omega] (double real, double imaginary)
-    {
-        return -math::Atan2(imaginary, real) / omega;
-    };
-    const double lossDelay = -phaseDelay(1.0 - pole * math::Cos(omega),
-                                         pole * math::Sin(omega));
-    const double target = std::clamp(roundTrip - lossDelay, 1.5,
-        static_cast<double>(Voice::StringAxialForce::ringSize - 3));
-    const int whole = std::max(1, static_cast<int>(math::Floor(target - 0.5)));
-    double fraction = target - static_cast<double>(whole);
-    for (int iteration = 0; iteration < 4; ++iteration)
-    {
-        const double a = filters::Thiran1Coefficient(fraction);
-        // A(e^jw) = (a + e^-jw) / (1 + a e^-jw).
-        double s = 0.0, c = 1.0;
-        math::SinCos(omega, s, c);
-        const double numeratorPhase = math::Atan2(-s, a + c);
-        const double denominatorPhase = math::Atan2(-a * s, 1.0 + a * c);
-        const double allpassDelay = -(numeratorPhase - denominatorPhase) / omega;
-        fraction = std::clamp(fraction + (target - static_cast<double>(whole)
-                                          - allpassDelay), 0.25, 1.75);
-    }
-    axial.ringDelay = whole;
-    axial.thiran = static_cast<float>(filters::Thiran1Coefficient(fraction));
 }
 
 // Every host sample of a played string: the stretch summed over the line.
@@ -13262,38 +11833,20 @@ void AcustraEngine::evaluateStringAxialStretch(Voice& voice, int stringIndex) no
     designStringAxialForce(voice, stringIndex);
     const bool waves = performanceRealism_.axialWaves;
     double stretch = 0.0;
-    const float maxRoom = static_cast<float>(activeDelaySamples() - 4);
-    const float validAgeF = static_cast<float>(axial.validAge);
-    const auto roundTripBits = math::BitsOf(axial.roundTrip);
     const int stride = axial.stride;
     for (std::size_t loopIndex = 0; loopIndex < voice.loops.size(); ++loopIndex)
     {
         const auto& loop = voice.loops[loopIndex];
-        // displacementAt's read, age 0 the newest sample, on the
-        // line's own power-of-two ring. Every read masks, so `newest` is
-        // taken inside the ring: with ACUSTRA_EXTENDED_SAMPLE_RATES the
-        // write index runs over the whole capacity while the mask is the
-        // rate's active size, and unmasked it kept sumAxialCells off its
-        // contiguous path three samples in four. Same reads.
-        const float* line = loop.delay.data();
-        const auto mask = static_cast<unsigned>(loop.delay.size()) - 1u;
-        const auto newest = static_cast<unsigned>(loop.writeIndex - 1) & mask;
-        const auto sample = [line, mask, newest] (int samplesAgo)
-        {
-            return line[(newest - static_cast<unsigned>(samplesAgo)) & mask];
-        };
-        const auto tap = [line, mask, newest] (float samplesAgo)
-        {
-            const int whole = static_cast<int>(samplesAgo);
-            const float part = samplesAgo - static_cast<float>(whole);
-            const unsigned at = newest - static_cast<unsigned>(whole);
-            const float a = line[at & mask];
-            const float b = line[(at - 1u) & mask];
-            return a + part * (b - a);
-        };
         const float period = loop.currentDelay;
         if (!waves)
         {
+            const float* line = loop.delay.data();
+            const auto mask = static_cast<unsigned>(loop.delay.size()) - 1u;
+            const auto newest = static_cast<unsigned>(loop.writeIndex - 1) & mask;
+            const auto sample = [line, mask, newest] (int samplesAgo)
+            {
+                return line[(newest - static_cast<unsigned>(samplesAgo)) & mask];
+            };
             // In the folded coordinate u, y = s(D-u) - s(u). Outgoing
             // slopes turn at integer u and returning slopes at the
             // fractional part of D inside each unit cell. Integrate the
@@ -13326,106 +11879,11 @@ void AcustraEngine::evaluateStringAxialStretch(Voice& voice, int stringIndex) no
             stretch += static_cast<double>(period) * integral;
             continue;
         }
-        auto& geo = axial.loopGeometry[loopIndex];
-        const auto periodBits = math::BitsOf(period);
-        if (geo.periodBits != periodBits || geo.roundTripBits != roundTripBits
-            || geo.stride != stride)
-        {
-            geo.periodBits = periodBits;
-            geo.roundTripBits = roundTripBits;
-            geo.stride = stride;
-            // The axial round trip is a twelfth to an eighteenth of the
-            // transverse one on these strings; the bound only keeps a
-            // cell's span of the line from closing up.
-            const float shear = std::min(axial.roundTrip / period, 0.5f);
-            const float outgoingStep = 1.0f + shear;
-            const float returningStep = 1.0f - shear;
-            const float strideF = static_cast<float>(stride);
-            const float width = strideF / outgoingStep;
-            const int cells = std::max(1, static_cast<int>(
-                outgoingStep * period / strideF));
-            const float lastWidth = period - width * static_cast<float>(cells - 1);
-            const float returningSpan = width * returningStep;
-            geo.cells = cells;
-            geo.shear = shear;
-            geo.width = width;
-            geo.lastWidth = lastWidth;
-            geo.returningSpan = returningSpan;
-            geo.returningScale = 1.0f / returningSpan;
-            geo.shearPeriod = shear * period;
-            geo.outgoingEndAge = outgoingStep * period;
-            geo.lastOutgoingDenom = -lastWidth * outgoingStep;
-            geo.lastReturningDenom = lastWidth * returningStep;
-        }
-        // Before its own release a new shape was held still, so a
-        // retardation reaching past it reads the shape as released.
-        // At the longest period the line allows the room left is a
-        // sample short; a negative reach would read the line's far
-        // end.
-        const float reach = std::max(0.0f, std::min({ geo.shearPeriod,
-            validAgeF, maxRoom - period }));
-        // The direct path and the one by way of the nut join into one
-        // loop over u in [0, D], u = x on the first and D - x on the
-        // second: there the waves are read at u + r and D - u + r,
-        // r = min(e u, reach). Unheld, the first read moves (1 + e)
-        // per unit of u, so cells of a stride over (1 + e) put it on
-        // whole samples and only the second is interpolated. The
-        // last cell runs on to u = D, one to two cells wide.
-        // y_x = -s'(outgoing) - s'(returning), each the mean over the
-        // cell's span of its own line.
-        float outgoing = sample(0);
-        float returning = tap(period);
-        float sum = 0.0f;
-        if (reach >= geo.shearPeriod)
-        {
-            sumAxialCells(line, mask, newest, stride, 1, geo.cells, period,
-                          geo.returningSpan, axial.outgoingScale, geo.returningScale,
-                          outgoing, returning, sum,
-                          axialCellTables_[static_cast<std::size_t>(stringIndex)][loopIndex]);
-            sum *= geo.width;
-            const float numOut = tap(geo.outgoingEndAge) - outgoing;
-            const float numRet = tap(geo.shearPeriod) - returning;
-#if (defined(JUKEBOX_SDK) || defined(__aarch64__) || defined(__ARM_NEON) \
-    || (defined(__SSE2__) && defined(__x86_64__))) \
-    && (defined(__clang__) || defined(__GNUC__))
-            typedef float Float2Div __attribute__((vector_size(8), aligned(4), may_alias));
-            const Float2Div quot = Float2Div { numOut, numRet }
-                                 / Float2Div { geo.lastOutgoingDenom, geo.lastReturningDenom };
-            const float slope = quot[0] + quot[1];
-#else
-            const float slope = numOut / geo.lastOutgoingDenom
-                + numRet / geo.lastReturningDenom;
-#endif
-            sum += geo.lastWidth * slope * slope;
-        }
-        else
-        {
-            const float shear = geo.shear;
-            const float width = geo.width;
-            const float lastWidth = geo.lastWidth;
-            const int cells = geo.cells;
-            float outgoingAge = 0.0f;
-            float returningAge = period;
-            for (int cell = 1; cell <= cells; ++cell)
-            {
-                const bool last = cell == cells;
-                const float u = last ? period : width * static_cast<float>(cell);
-                const float delay = std::min(shear * u, reach);
-                const float nextOutgoingAge = u + delay;
-                const float nextReturningAge = period - u + delay;
-                const float nextOutgoing = tap(nextOutgoingAge);
-                const float nextReturning = tap(nextReturningAge);
-                const float slope = (nextOutgoing - outgoing)
-                        / (outgoingAge - nextOutgoingAge)
-                    + (nextReturning - returning)
-                        / (returningAge - nextReturningAge);
-                sum += (last ? lastWidth : width) * slope * slope;
-                outgoingAge = nextOutgoingAge;
-                returningAge = nextReturningAge;
-                outgoing = nextOutgoing;
-                returning = nextReturning;
-            }
-        }
+        const float sum = axial.loopStretch[loopIndex]
+            .SlopeIntegral<filters::AxialReduction::Alternating>(
+                loop.delay, loop.writeIndex, period, axial.roundTrip, stride,
+                axial.validAge,
+                axialCellTables_[static_cast<std::size_t>(stringIndex)][loopIndex]);
         stretch += static_cast<double>(period) * static_cast<double>(sum);
     }
     stretch *= static_cast<double>(axial.stretchScale);
@@ -13467,40 +11925,7 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::renderStringAxialForce(Voice& voice, 
         input = axial.increment;
         --axial.countdown;
     }
-    if (performanceRealism_.axialWaves)
-    {
-        constexpr int mask = Voice::StringAxialForce::ringSize - 1;
-        const float delayed = axial.ring[static_cast<std::size_t>(
-            (axial.writeIndex - axial.ringDelay) & mask)];
-        const float earlier = axial.ring[static_cast<std::size_t>(
-            (axial.writeIndex - axial.ringDelay - 1) & mask)];
-        const float allpass = axial.thiran * (delayed - axial.thiranY1) + earlier;
-        axial.thiranY1 = allpass;
-        axial.lossY1 = axial.lossGain * allpass + axial.lossPole * axial.lossY1;
-        axial.force = input + axial.lossY1;
-        axial.ring[static_cast<std::size_t>(axial.writeIndex)] = axial.force;
-        axial.writeIndex = (axial.writeIndex + 1) & mask;
-    }
-    else
-        axial.force = input + axial.lossPole * axial.force;
-    // The band on the way out, so that a redesign's step in the ring's
-    // delay is held to it as well.
-    float output = axial.force;
-    if (axial.banded)
-    {
-#if defined(__clang__)
-#pragma unroll
-#endif
-        for (std::size_t section = 0; section < axial.band.size(); ++section)
-        {
-            const auto& c = axial.band[section];
-            auto& z = axial.bandState[section];
-            const float filtered = c[0] * output + z[0];
-            z[0] = c[1] * output - c[3] * filtered + z[1];
-            z[1] = c[2] * output - c[4] * filtered;
-            output = filtered;
-        }
-    }
+    const float output = axial.Process<false>(input, performanceRealism_.axialWaves);
     axial.ringing = true;
     if (!driven)
     {
@@ -13743,7 +12168,6 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
     // The last two sections follow the construction: the dip at its air
     // mode and the dip at its mid-band peak (MicrophoneBalanceData.h), each
     // flat when its frequency is not known.
-    constexpr double doublePi = 3.141592653589793238462643383279502884;
     for (int index = 0; index < sections; ++index)
     {
         const auto slot = static_cast<std::size_t>(index);
@@ -13751,7 +12175,7 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
         const float centreHz = following == 0 ? airModeHz : following == 1 ? midPeakHz : 1.0f;
         if (following >= 0 && centreHz == 0.0f)
         {
-            coefficients[slot] = { 1.0, 0.0, 0.0, 0.0, 0.0 };
+            coefficients[slot] = filters::kFlatContour;
             continue;
         }
         const auto section = following == 0
@@ -13764,155 +12188,18 @@ void AcustraEngine::BodyBank::CaptureFilter::configure(double sampleRate,
                                               detail::originalMidPeakDipQ }
             : detail::balancedOriginalCaptureSection(
                   detail::captureVoicingSections[slot]);
-        const auto kind = section.kind;
-        // Guard RBJ pole design below Nyquist (0.45 * sampleRate). Acustra's
-        // existing capture-voicing sections reach at most 1400 Hz (below
-        // 0.45 * 8000 = 3600 Hz), so no section is altered at any supported
-        // host rate; this prevents sign inversions if higher bands are added.
-        const double frequency = std::min(static_cast<double>(section.frequencyHz),
-                                          0.45 * sampleRate);
-        const double gainDb = section.gainDb;
-        const double q = section.q;
-        const double amplitude = math::Pow(10.0, gainDb / 40.0);
-        const double omega = 2.0 * doublePi * frequency / sampleRate;
-        const double cosine = math::Cos(omega);
-        const double alpha = math::Sin(omega) / (2.0 * q);
-        if (kind == detail::CaptureVoicingKind::Peak)
-        {
-            const double a0 = 1.0 + alpha / amplitude;
-            coefficients[slot] = {
-                (1.0 + alpha * amplitude) / a0,
-                -2.0 * cosine / a0,
-                (1.0 - alpha * amplitude) / a0,
-                -2.0 * cosine / a0,
-                (1.0 - alpha / amplitude) / a0
-            };
-        }
-        else
-        {
-            const bool low = kind == detail::CaptureVoicingKind::LowShelf;
-            const double direction = low ? 1.0 : -1.0;
-            const double slope = 2.0 * math::Sqrt(amplitude) * alpha;
-            const double sum = amplitude + 1.0;
-            const double difference = amplitude - 1.0;
-            const double a0 = sum + direction * difference * cosine + slope;
-            coefficients[slot] = {
-                amplitude * (sum - direction * difference * cosine + slope) / a0,
-                2.0 * amplitude * (direction * difference - sum * cosine) / a0,
-                amplitude * (sum - direction * difference * cosine - slope) / a0,
-                -2.0 * (direction * difference + sum * cosine) / a0,
-                (sum + direction * difference * cosine - slope) / a0
-            };
-        }
+        const auto shape = section.kind == detail::CaptureVoicingKind::Peak
+            ? filters::Shape::Peak
+            : section.kind == detail::CaptureVoicingKind::LowShelf
+                ? filters::Shape::LowShelf : filters::Shape::HighShelf;
+        const double amplitude = math::Pow(10.0, static_cast<double>(section.gainDb) / 40.0);
+        coefficients[slot] = filters::DesignContour(
+            shape, static_cast<double>(section.frequencyHz),
+            static_cast<double>(section.q), amplitude, sampleRate);
     }
     // A section made flat while its state still holds a past response
     // keeps rendering, as it always did, until a later configure.
-    activeCount = 0;
-    for (int index = 0; index < sections; ++index)
-    {
-        const auto slot = static_cast<std::size_t>(index);
-        const bool flat = coefficients[slot] == std::array<double, 5> { 1.0, 0.0, 0.0, 0.0, 0.0 }
-            && stateLeft[slot] == std::array<double, 2> {}
-            && stateRight[slot] == std::array<double, 2> {};
-        if (!flat)
-            active[static_cast<std::size_t>(activeCount++)] = static_cast<std::uint8_t>(index);
-    }
-}
-
-void AcustraEngine::BodyBank::CaptureFilter::render(BodyOutput& output) noexcept
-{
-    if (!enabled)
-        return;
-    using Double2 = math::Double2;
-    for (int index = 0; index < activeCount; ++index)
-    {
-        const auto slot = static_cast<std::size_t>(active[static_cast<std::size_t>(index)]);
-        const auto& c = coefficients[slot];
-        const Double2 input = Double2::Of(static_cast<double>(output.left),
-                                          static_cast<double>(output.right));
-        filters::BiquadPair section;
-        section.b0 = Double2::Splat(c[0]);
-        section.b1 = Double2::Splat(c[1]);
-        section.b2 = Double2::Splat(c[2]);
-        section.a1 = Double2::Splat(c[3]);
-        section.a2 = Double2::Splat(c[4]);
-        section.z1 = Double2::Of(stateLeft[slot][0], stateRight[slot][0]);
-        section.z2 = Double2::Of(stateLeft[slot][1], stateRight[slot][1]);
-        const Double2 result = section.Process(input);
-        const Double2 first = math::FlushTiny(section.z1, 1.0e-30);
-        const Double2 second = math::FlushTiny(section.z2, 1.0e-30);
-        stateLeft[slot][0] = first[0];
-        stateRight[slot][0] = first[1];
-        stateLeft[slot][1] = second[0];
-        stateRight[slot][1] = second[1];
-        output.left = static_cast<float>(result[0]);
-        output.right = static_cast<float>(result[1]);
-    }
-    output.left *= gain;
-    output.right *= gain;
-}
-
-void AcustraEngine::BodyBank::load(const std::array<BodyMode, bodyModeCount>& modes,
-                                   int modeCount, int orderedCount,
-                                   const std::array<bool, groups>& heardGroups) noexcept
-{
-    const auto sounds = [&modes] (int index)
-    {
-        return heard(modes[static_cast<std::size_t>(index)]);
-    };
-    count = std::clamp(modeCount, 0, bodyModeCount);
-    ordered = std::clamp(orderedCount, 0, count);
-    const auto groupHeard = [&heardGroups] (int index)
-    {
-        return heardGroups[static_cast<std::size_t>(index / lanes)];
-    };
-    soundingOrdered = ordered;
-    while (soundingOrdered > 0 && !groupHeard(soundingOrdered - 1)
-           && !sounds(soundingOrdered - 1))
-        --soundingOrdered;
-    soundingCount = count;
-    const int parallel = (ordered + lanes - 1) / lanes * lanes;
-    while (soundingCount > parallel && !groupHeard(soundingCount - 1)
-           && !sounds(soundingCount - 1))
-        --soundingCount;
-    for (int group = 0; group < groups; ++group)
-    {
-        const auto slot = static_cast<std::size_t>(group);
-        bool groupSilent = true;
-        for (int index = group * lanes; index < (group + 1) * lanes; ++index)
-        {
-            const bool activeSlot = index < ordered
-                || (index >= parallel && index < count);
-            groupSilent = groupSilent && (!activeSlot || !sounds(index));
-        }
-        groupKind[slot] = !groupSilent ? soundingGroup
-            : heardGroups[slot] ? restingGroup : unheardGroup;
-    }
-    for (int group = groups - 1; group >= 0; --group)
-    {
-        const auto slot = static_cast<std::size_t>(group);
-        runEnd[slot] = static_cast<std::uint8_t>(group + 1 < groups
-                && groupKind[slot + 1] == groupKind[slot]
-            ? runEnd[slot + 1] : group + 1);
-    }
-    for (int index = 0; index < capacity; ++index)
-    {
-        const auto slot = static_cast<std::size_t>(index);
-        const BodyMode mode = index < count ? modes[slot] : BodyMode {};
-        poleReal[slot] = mode.poleReal;
-        poleImaginary[slot] = mode.poleImaginary;
-        leftReal[slot] = mode.leftReal;
-        leftImaginary[slot] = mode.leftImaginary;
-        rightReal[slot] = mode.rightReal;
-        rightImaginary[slot] = mode.rightImaginary;
-        leftMomentReal[slot] = mode.leftMomentReal;
-        leftMomentImaginary[slot] = mode.leftMomentImaginary;
-        rightMomentReal[slot] = mode.rightMomentReal;
-        rightMomentImaginary[slot] = mode.rightMomentImaginary;
-        if (index >= soundingCount || (index >= soundingOrdered && index < ordered)
-            || groupKind[slot / lanes] == unheardGroup)
-            real[slot] = imaginary[slot] = momentReal[slot] = momentImaginary[slot] = 0.0f;
-    }
+    UpdateActiveSections();
 }
 
 AcustraEngine::BodyBank::SimdIsa AcustraEngine::BodyBank::detectSimdIsa() noexcept
@@ -13925,509 +12212,20 @@ AcustraEngine::BodyBank::SimdIsa AcustraEngine::BodyBank::detectSimdIsa() noexce
 #endif
 }
 
-// Each mode's two-pole step and the flush of tiny states, four modes at a time.
-// Each lane is the scalar expression's own sequence of IEEE operations (the
-// same products, sums and order), so each mode's states and contributions
-// are the scalar ones bit for bit. The contributions gather in four lane
-// accumulators per side, added across lanes once per sample: summed one mode
-// at a time instead, each of some 150 additions waited on the one before.
-// That order differs from a single running sum by float rounding only, under
-// -119 dBFS on every preset demo; the scalar path below keeps the same lanes.
-// Only modes below soundingCount are summed; lanes past it are zero padding.
-ACUSTRA_FORCED_INLINE_BEGIN
-ACUSTRA_FORCED_INLINE inline AcustraEngine::BodyOutput
-AcustraEngine::BodyBank::renderModes4(float force, float moment, bool flushing) noexcept
-{
-    BodyOutput output;
-#if defined(__clang__) || defined(__GNUC__)
-    typedef float Vector __attribute__((vector_size(16), aligned(4), may_alias));
-    typedef std::int32_t Mask __attribute__((vector_size(16), aligned(4), may_alias));
-    const auto load = [] (const Lanes& values, int index)
-    {
-        Vector value;
-        __builtin_memcpy(&value, values.data() + index, sizeof(value));
-        return value;
-    };
-    const auto store = [] (Lanes& values, int index, Vector value)
-    {
-        __builtin_memcpy(values.data() + index, &value, sizeof(value));
-    };
-    const Vector forceLanes = { force, force, force, force };
-    const Vector momentLanes = { moment, moment, moment, moment };
-    const auto rest = [&] (int index)
-    {
-        const Vector pr = load(poleReal, index);
-        const Vector pim = load(poleImaginary, index);
-        const Vector re = load(real, index);
-        const Vector im = load(imaginary, index);
-        const Vector mr = load(momentReal, index);
-        const Vector mi = load(momentImaginary, index);
-        store(real, index, forceLanes + pr * re - pim * im);
-        store(imaginary, index, pim * re + pr * im);
-        store(momentReal, index, momentLanes + pr * mr - pim * mi);
-        store(momentImaginary, index, pim * mr + pr * mi);
-    };
-    Vector leftSum = { 0.0f, 0.0f, 0.0f, 0.0f };
-    Vector rightSum = { 0.0f, 0.0f, 0.0f, 0.0f };
-    // The first `valid` lanes of a group advanced and summed.
-    const auto add = [&] (int index, int valid)
-    {
-        const Vector pr = load(poleReal, index);
-        const Vector pim = load(poleImaginary, index);
-        const Vector re = load(real, index);
-        const Vector im = load(imaginary, index);
-        const Vector mr = load(momentReal, index);
-        const Vector mi = load(momentImaginary, index);
-        const Vector nextReal = forceLanes + pr * re - pim * im;
-        const Vector nextImaginary = pim * re + pr * im;
-        const Vector nextMomentReal = momentLanes + pr * mr
-                                    - pim * mi;
-        const Vector nextMomentImaginary = pim * mr
-                                         + pr * mi;
-        Vector leftPart = load(leftReal, index) * nextReal
-            - load(leftImaginary, index) * nextImaginary
-            + load(leftMomentReal, index) * nextMomentReal
-            - load(leftMomentImaginary, index) * nextMomentImaginary;
-        Vector rightPart = load(rightReal, index) * nextReal
-            - load(rightImaginary, index) * nextImaginary
-            + load(rightMomentReal, index) * nextMomentReal
-            - load(rightMomentImaginary, index) * nextMomentImaginary;
-        store(real, index, nextReal);
-        store(imaginary, index, nextImaginary);
-        store(momentReal, index, nextMomentReal);
-        store(momentImaginary, index, nextMomentImaginary);
-        if (valid < lanes)
-        {
-            const Mask lane = { 0, 1, 2, 3 };
-            const Mask summed = lane < valid;
-            leftPart = reinterpret_cast<Vector>(reinterpret_cast<Mask>(leftPart) & summed);
-            rightPart = reinterpret_cast<Vector>(reinterpret_cast<Mask>(rightPart) & summed);
-        }
-        leftSum += leftPart;
-        rightSum += rightPart;
-    };
-    const auto runs = [&] (int index, int limit)
-    {
-        while (index < limit)
-        {
-            const auto slot = static_cast<std::size_t>(index) / lanes;
-            const GroupKind kind = groupKind[slot];
-            const int end = std::min(static_cast<int>(runEnd[slot]) * lanes, limit);
-            if (kind == unheardGroup)
-                index = end;
-            else if (kind == restingGroup)
-                for (; index < end; index += lanes)
-                    rest(index);
-            else
-                for (; index < end; index += lanes)
-                    add(index, lanes);
-        }
-    };
-    const int fullOrdered = soundingOrdered / lanes * lanes;
-    runs(0, fullOrdered);
-    if (fullOrdered < soundingOrdered)
-    {
-        const auto tailKind = groupKind[static_cast<std::size_t>(fullOrdered / lanes)];
-        if (tailKind == restingGroup)
-            rest(fullOrdered);
-        else if (tailKind == soundingGroup)
-            add(fullOrdered, soundingOrdered - fullOrdered);
-    }
-    const int parallel = (ordered + lanes - 1) / lanes * lanes;
-    const int fullCount = std::max(parallel, soundingCount / lanes * lanes);
-    runs(parallel, fullCount);
-    if (fullCount < soundingCount)
-    {
-        const auto tailKind = groupKind[static_cast<std::size_t>(fullCount / lanes)];
-        if (tailKind == restingGroup)
-            rest(fullCount);
-        else if (tailKind == soundingGroup)
-            add(fullCount, soundingCount - fullCount);
-    }
-    output.left = 2.0f * ((leftSum[0] + leftSum[1]) + (leftSum[2] + leftSum[3]));
-    output.right = 2.0f * ((rightSum[0] + rightSum[1]) + (rightSum[2] + rightSum[3]));
-    if (flushing)
-    {
-        // IEEE binary32 magnitude bits increase with finite positive value.
-        // 0x0da24260 is exactly the float 1e-30 threshold; equality is
-        // retained. NaN/Inf magnitudes lie above it, while either zero sign
-        // flushes to +0.
-        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
-                      "body state flush requires IEEE binary32");
-        const auto flush = [&] (Lanes& values, int index)
-        {
-            const Mask bits = reinterpret_cast<Mask>(load(values, index));
-            const Mask magnitude = bits & 0x7fffffff;
-            const Mask tiny = magnitude < 0x0da24260;
-            store(values, index, reinterpret_cast<Vector>(bits & ~tiny));
-        };
-        for (int index = 0; index < soundingCount; index += lanes)
-        {
-            flush(real, index);
-            flush(imaginary, index);
-            flush(momentReal, index);
-            flush(momentImaginary, index);
-        }
-    }
-#else
-    std::array<float, lanes> leftSum {}, rightSum {};
-    for (int index = 0; index < soundingCount; ++index)
-    {
-        if (index >= soundingOrdered && index < ordered)
-            continue;
-        const auto kind = groupKind[static_cast<std::size_t>(index / lanes)];
-        if (kind == unheardGroup)
-            continue;
-        const auto i = static_cast<std::size_t>(index);
-        const float nextReal = force + poleReal[i] * real[i] - poleImaginary[i] * imaginary[i];
-        const float nextImaginary = poleImaginary[i] * real[i] + poleReal[i] * imaginary[i];
-        const float nextMomentReal = moment + poleReal[i] * momentReal[i]
-                                   - poleImaginary[i] * momentImaginary[i];
-        const float nextMomentImaginary = poleImaginary[i] * momentReal[i]
-                                        + poleReal[i] * momentImaginary[i];
-        if (kind == soundingGroup)
-        {
-            leftSum[i % lanes] += leftReal[i] * nextReal - leftImaginary[i] * nextImaginary
-                + leftMomentReal[i] * nextMomentReal - leftMomentImaginary[i] * nextMomentImaginary;
-            rightSum[i % lanes] += rightReal[i] * nextReal - rightImaginary[i] * nextImaginary
-                + rightMomentReal[i] * nextMomentReal - rightMomentImaginary[i] * nextMomentImaginary;
-        }
-        real[i] = nextReal;
-        imaginary[i] = nextImaginary;
-        momentReal[i] = nextMomentReal;
-        momentImaginary[i] = nextMomentImaginary;
-    }
-    output.left = 2.0f * ((leftSum[0] + leftSum[1]) + (leftSum[2] + leftSum[3]));
-    output.right = 2.0f * ((rightSum[0] + rightSum[1]) + (rightSum[2] + rightSum[3]));
-    if (flushing)
-    {
-        const auto flushed = [] (float value)
-        {
-            return math::Abs(value) < 1.0e-30f ? 0.0f : value;
-        };
-        for (int index = 0; index < soundingCount; ++index)
-        {
-            const auto i = static_cast<std::size_t>(index);
-            real[i] = flushed(real[i]);
-            imaginary[i] = flushed(imaginary[i]);
-            momentReal[i] = flushed(momentReal[i]);
-            momentImaginary[i] = flushed(momentImaginary[i]);
-        }
-    }
-#endif
-    return output;
-}
-ACUSTRA_FORCED_INLINE_END
-
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
-// Eight-wide AVX2 step for pairs of 4-lane groups inside sounding and resting
-// runs, falling back to 4-wide for odd remaining groups and partial tails.
-// Mode states keep FP contraction off under Clang so AVX2+FMA3 state
-// recurrences match SSE2/ARM64 builds with FP contraction off; under
-// target("avx2,fma"), only the 8-wide residue sums contract to FMA.
-ACUSTRA_FORCED_INLINE_BEGIN
-ACUSTRA_FORCED_INLINE inline AcustraEngine::BodyOutput
-AcustraEngine::BodyBank::renderModes8(float force, float moment, bool flushing) noexcept
-{
-    typedef float Vector8 __attribute__((vector_size(32), aligned(4), may_alias));
-    typedef std::int32_t Mask8 __attribute__((vector_size(32), aligned(4), may_alias));
-    typedef float Vector4 __attribute__((vector_size(16), aligned(4), may_alias));
-    typedef std::int32_t Mask4 __attribute__((vector_size(16), aligned(4), may_alias));
-    // load8 and store8 pass their 8-wide vector by reference: a lambda does
-    // not take its caller's target("avx2"), and by value the vector would
-    // cross a call whose ABI the missing AVX changes (-Wpsabi).
-    const auto load8 = [] (const Lanes& values, int index) -> const Vector8&
-    {
-        return *reinterpret_cast<const Vector8*>(values.data() + index);
-    };
-    const auto store8 = [] (Lanes& values, int index, const Vector8& value)
-    {
-        __builtin_memcpy(values.data() + index, &value, sizeof(value));
-    };
-    const auto load4 = [] (const Lanes& values, int index)
-    {
-        Vector4 value;
-        __builtin_memcpy(&value, values.data() + index, sizeof(value));
-        return value;
-    };
-    const auto store4 = [] (Lanes& values, int index, Vector4 value)
-    {
-        __builtin_memcpy(values.data() + index, &value, sizeof(value));
-    };
-    const Vector8 forceLanes8 = { force, force, force, force, force, force, force, force };
-    const Vector8 momentLanes8 = { moment, moment, moment, moment, moment, moment, moment, moment };
-    const Vector4 forceLanes4 = { force, force, force, force };
-    const Vector4 momentLanes4 = { moment, moment, moment, moment };
-    const auto rest8 = [&] (int index)
-    {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-        const Vector8 pr = load8(poleReal, index);
-        const Vector8 pim = load8(poleImaginary, index);
-        const Vector8 re = load8(real, index);
-        const Vector8 im = load8(imaginary, index);
-        const Vector8 mr = load8(momentReal, index);
-        const Vector8 mi = load8(momentImaginary, index);
-        store8(real, index, forceLanes8 + pr * re - pim * im);
-        store8(imaginary, index, pim * re + pr * im);
-        store8(momentReal, index, momentLanes8 + pr * mr - pim * mi);
-        store8(momentImaginary, index, pim * mr + pr * mi);
-    };
-    const auto rest4 = [&] (int index)
-    {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-        const Vector4 pr = load4(poleReal, index);
-        const Vector4 pim = load4(poleImaginary, index);
-        const Vector4 re = load4(real, index);
-        const Vector4 im = load4(imaginary, index);
-        const Vector4 mr = load4(momentReal, index);
-        const Vector4 mi = load4(momentImaginary, index);
-        store4(real, index, forceLanes4 + pr * re - pim * im);
-        store4(imaginary, index, pim * re + pr * im);
-        store4(momentReal, index, momentLanes4 + pr * mr - pim * mi);
-        store4(momentImaginary, index, pim * mr + pr * mi);
-    };
-    Vector8 leftSum8 = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    Vector8 rightSum8 = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-    Vector4 leftSum4 = { 0.0f, 0.0f, 0.0f, 0.0f };
-    Vector4 rightSum4 = { 0.0f, 0.0f, 0.0f, 0.0f };
-    const auto stepState8 = [&] (int index, Vector8& nextReal, Vector8& nextImaginary,
-                                 Vector8& nextMomentReal, Vector8& nextMomentImaginary)
-    {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-        const Vector8 pr = load8(poleReal, index);
-        const Vector8 pim = load8(poleImaginary, index);
-        const Vector8 re = load8(real, index);
-        const Vector8 im = load8(imaginary, index);
-        const Vector8 mr = load8(momentReal, index);
-        const Vector8 mi = load8(momentImaginary, index);
-        nextReal = forceLanes8 + pr * re - pim * im;
-        nextImaginary = pim * re + pr * im;
-        nextMomentReal = momentLanes8 + pr * mr - pim * mi;
-        nextMomentImaginary = pim * mr + pr * mi;
-        store8(real, index, nextReal);
-        store8(imaginary, index, nextImaginary);
-        store8(momentReal, index, nextMomentReal);
-        store8(momentImaginary, index, nextMomentImaginary);
-    };
-    const auto add8 = [&] (int index)
-    {
-        Vector8 nextReal, nextImaginary, nextMomentReal, nextMomentImaginary;
-        stepState8(index, nextReal, nextImaginary, nextMomentReal, nextMomentImaginary);
-        const Vector8 leftPart = load8(leftReal, index) * nextReal
-            - load8(leftImaginary, index) * nextImaginary
-            + load8(leftMomentReal, index) * nextMomentReal
-            - load8(leftMomentImaginary, index) * nextMomentImaginary;
-        const Vector8 rightPart = load8(rightReal, index) * nextReal
-            - load8(rightImaginary, index) * nextImaginary
-            + load8(rightMomentReal, index) * nextMomentReal
-            - load8(rightMomentImaginary, index) * nextMomentImaginary;
-        leftSum8 += leftPart;
-        rightSum8 += rightPart;
-    };
-    const auto add4 = [&] (int index, int valid)
-    {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-        const Vector4 pr = load4(poleReal, index);
-        const Vector4 pim = load4(poleImaginary, index);
-        const Vector4 re = load4(real, index);
-        const Vector4 im = load4(imaginary, index);
-        const Vector4 mr = load4(momentReal, index);
-        const Vector4 mi = load4(momentImaginary, index);
-        const Vector4 nextReal = forceLanes4 + pr * re - pim * im;
-        const Vector4 nextImaginary = pim * re + pr * im;
-        const Vector4 nextMomentReal = momentLanes4 + pr * mr - pim * mi;
-        const Vector4 nextMomentImaginary = pim * mr + pr * mi;
-        Vector4 leftPart = load4(leftReal, index) * nextReal
-            - load4(leftImaginary, index) * nextImaginary
-            + load4(leftMomentReal, index) * nextMomentReal
-            - load4(leftMomentImaginary, index) * nextMomentImaginary;
-        Vector4 rightPart = load4(rightReal, index) * nextReal
-            - load4(rightImaginary, index) * nextImaginary
-            + load4(rightMomentReal, index) * nextMomentReal
-            - load4(rightMomentImaginary, index) * nextMomentImaginary;
-        store4(real, index, nextReal);
-        store4(imaginary, index, nextImaginary);
-        store4(momentReal, index, nextMomentReal);
-        store4(momentImaginary, index, nextMomentImaginary);
-        if (valid < lanes)
-        {
-            const Mask4 lane = { 0, 1, 2, 3 };
-            const Mask4 summed = lane < valid;
-            leftPart = reinterpret_cast<Vector4>(reinterpret_cast<Mask4>(leftPart) & summed);
-            rightPart = reinterpret_cast<Vector4>(reinterpret_cast<Mask4>(rightPart) & summed);
-        }
-        leftSum4 += leftPart;
-        rightSum4 += rightPart;
-    };
-    const int fullOrdered = soundingOrdered / lanes * lanes;
-    const int parallel = (ordered + lanes - 1) / lanes * lanes;
-    const int fullCount = std::max(parallel, soundingCount / lanes * lanes);
-    const std::array<int, 2> passStart { 0, parallel };
-    const std::array<int, 2> passLimit { fullOrdered, fullCount };
-    const std::array<int, 2> passTail { soundingOrdered, soundingCount };
-    for (int pass = 0; pass < 2; ++pass)
-    {
-        int index = passStart[static_cast<std::size_t>(pass)];
-        const int limit = passLimit[static_cast<std::size_t>(pass)];
-        while (index < limit)
-        {
-            const auto slot = static_cast<std::size_t>(index) / lanes;
-            const GroupKind kind = groupKind[slot];
-            const int end = std::min(static_cast<int>(runEnd[slot]) * lanes, limit);
-            if (kind == unheardGroup)
-                index = end;
-            else if (kind == restingGroup)
-            {
-                for (; index + 8 <= end; index += 8)
-                    rest8(index);
-                for (; index < end; index += lanes)
-                    rest4(index);
-            }
-            else
-            {
-                for (; index + 8 <= end; index += 8)
-                    add8(index);
-                for (; index < end; index += lanes)
-                    add4(index, lanes);
-            }
-        }
-        const int tail = passTail[static_cast<std::size_t>(pass)];
-        if (limit < tail)
-        {
-            const auto tailKind = groupKind[static_cast<std::size_t>(limit / lanes)];
-            if (tailKind == restingGroup)
-                rest4(limit);
-            else if (tailKind == soundingGroup)
-                add4(limit, tail - limit);
-        }
-    }
-    const auto foldSum = [] (const Vector8& sum8, const Vector4& sum4)
-    {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-        const Vector4 fold = {
-            (sum8[0] + sum8[4]) + sum4[0],
-            (sum8[1] + sum8[5]) + sum4[1],
-            (sum8[2] + sum8[6]) + sum4[2],
-            (sum8[3] + sum8[7]) + sum4[3]
-        };
-        return 2.0f * ((fold[0] + fold[1]) + (fold[2] + fold[3]));
-    };
-    BodyOutput output;
-    output.left = foldSum(leftSum8, leftSum4);
-    output.right = foldSum(rightSum8, rightSum4);
-    if (flushing)
-    {
-        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
-                      "body state flush requires IEEE binary32");
-        const auto flush8 = [&] (Lanes& values, int index)
-        {
-            const Mask8 bits = reinterpret_cast<Mask8>(load8(values, index));
-            const Mask8 magnitude = bits & 0x7fffffff;
-            const Mask8 tiny = magnitude < 0x0da24260;
-            store8(values, index, reinterpret_cast<Vector8>(bits & ~tiny));
-        };
-        const auto flush4 = [&] (Lanes& values, int index)
-        {
-            const Mask4 bits = reinterpret_cast<Mask4>(load4(values, index));
-            const Mask4 magnitude = bits & 0x7fffffff;
-            const Mask4 tiny = magnitude < 0x0da24260;
-            store4(values, index, reinterpret_cast<Vector4>(bits & ~tiny));
-        };
-        int index = 0;
-        for (; index + 8 <= soundingCount; index += 8)
-        {
-            flush8(real, index);
-            flush8(imaginary, index);
-            flush8(momentReal, index);
-            flush8(momentImaginary, index);
-        }
-        for (; index < soundingCount; index += lanes)
-        {
-            flush4(real, index);
-            flush4(imaginary, index);
-            flush4(momentReal, index);
-            flush4(momentImaginary, index);
-        }
-    }
-    return output;
-}
-ACUSTRA_FORCED_INLINE_END
-
-__attribute__((target("avx2")))
-AcustraEngine::BodyOutput AcustraEngine::BodyBank::renderModesAvx2(
-    float force, float moment, bool flushing) noexcept
-{
-    return renderModes8(force, moment, flushing);
-}
-
-__attribute__((target("avx2,fma")))
-AcustraEngine::BodyOutput AcustraEngine::BodyBank::renderModesAvx2Fma(
-    float force, float moment, bool flushing) noexcept
-{
-    return renderModes8(force, moment, flushing);
-}
-#endif
-
 AcustraEngine::BodyOutput AcustraEngine::BodyBank::render(float force, float moment) noexcept
 {
     static_assert(alignof(BodyBank) <= 8, "BodyBank alignment must stay <= 8 for Rack");
     if (silent && force == 0.0f && moment == 0.0f)
         return {};
     silent = false;
-    const bool flushing = ++flushPhase >= flushPeriod;
-    if (flushing)
-        flushPhase = 0;
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
-    BodyOutput output = simdIsa == avx2FmaIsa ? renderModesAvx2Fma(force, moment, flushing)
-        : simdIsa == avx2Isa ? renderModesAvx2(force, moment, flushing)
-        : renderModes4(force, moment, flushing);
-#else
-    BodyOutput output = renderModes4(force, moment, flushing);
-#endif
+    const auto tier = simdIsa == avx2FmaIsa ? modal::ForceMomentTier::Avx2Fma
+        : simdIsa == avx2Isa ? modal::ForceMomentTier::Avx2
+        : modal::ForceMomentTier::Baseline;
+    const auto stereo = Base::Render(force, moment, tier);
+    BodyOutput output { stereo.left, stereo.right, 0.0f };
     captureFilter.render(output);
     if (force == 0.0f && moment == 0.0f && output.left == 0.0f && output.right == 0.0f)
-    {
-        bool quiet = true;
-        for (int i = 0; i < soundingCount; ++i)
-        {
-            if (i >= soundingOrdered && i < ordered)
-                continue;
-            const auto slot = static_cast<std::size_t>(i);
-            if (real[slot] != 0.0f || imaginary[slot] != 0.0f
-                || momentReal[slot] != 0.0f || momentImaginary[slot] != 0.0f)
-            {
-                quiet = false;
-                break;
-            }
-        }
-        if (quiet && captureFilter.enabled)
-        {
-            for (int i = 0; i < captureFilter.activeCount; ++i)
-            {
-                const auto slot = static_cast<std::size_t>(
-                    captureFilter.active[static_cast<std::size_t>(i)]);
-                if (captureFilter.stateLeft[slot][0] != 0.0
-                    || captureFilter.stateLeft[slot][1] != 0.0
-                    || captureFilter.stateRight[slot][0] != 0.0
-                    || captureFilter.stateRight[slot][1] != 0.0)
-                {
-                    quiet = false;
-                    break;
-                }
-            }
-        }
-        silent = quiet;
-    }
+        silent = Base::IsQuiet() && (!captureFilter.enabled || captureFilter.IsQuiet());
     // The mono microphone's sum is the right channel's: configureBody gives
     // them the same residues.
     output.upper = output.right;
@@ -14465,125 +12263,9 @@ AcustraEngine::PiezoSaddleFilter
 AcustraEngine::designPiezoSaddle(double sampleRate, double impedance) noexcept
 {
     using D = PiezoDesign;
-    const double omega0 = 2.0 * piDouble * D::elementHz;
-    const double stiffness = D::saddleMass * omega0 * omega0;
-    const double loss = D::elementLoss * stiffness / omega0;
-    const double g = D::bridgeConductance;
-    // H(s) = (n2 s^2 + n1 s + n0) / (d2 s^2 + d1 s + d0)
-    const double n2 = loss * g * D::saddleMass;
-    const double n1 = loss * (1.0 + g * impedance) + stiffness * g * D::saddleMass;
-    const double n0 = stiffness * (1.0 + g * impedance);
-    const double d2 = n2 + D::saddleMass;
-    const double d1 = n1 + impedance;
-    const double d0 = n0;
-    const double period = 1.0 / sampleRate;
-    double a1 = 0.0, a2 = 0.0;
-    if (sampleRate >= 16000.0)
-    {
-        const double radius = math::Exp(-0.5 * d1 / d2 * period);
-        const double damped = 0.5 * math::Sqrt(std::max(0.0, 4.0 * d2 * d0 - d1 * d1)) / d2;
-        a1 = -2.0 * radius * math::Cos(damped * period);
-        a2 = radius * radius;
-    }
-    const int taps = sampleRate >= 88200.0 ? 5 : 4;
-    const int freeTaps = taps - 1;
-    const double dc = 1.0 + a1 + a2;
-    const double bottom = 20.0;
-    const double top = std::min(20000.0, 0.45 * sampleRate);
-    const double logSpan = math::Log(top / bottom);
-    std::array<double, 16> normal {};
-    std::array<double, 4> right {};
-    constexpr int points = 256;
-    for (int point = 0; point < points; ++point)
-    {
-        const double frequency = bottom * math::Exp(logSpan * point / (points - 1));
-        const double omega = 2.0 * piDouble * frequency;
-        const double numRe = n0 - n2 * omega * omega, numIm = n1 * omega;
-        const double denRe = d0 - d2 * omega * omega, denIm = d1 * omega;
-        const double denNorm = denRe * denRe + denIm * denIm;
-        const double hRe = (numRe * denRe + numIm * denIm) / denNorm;
-        const double hIm = (numIm * denRe - numRe * denIm) / denNorm;
-        std::array<double, 5> zRe {}, zIm {};
-        for (int k = 0; k < taps; ++k)
-        {
-            zRe[static_cast<std::size_t>(k)] = math::Cos(k * omega * period);
-            zIm[static_cast<std::size_t>(k)] = -math::Sin(k * omega * period);
-        }
-        const double aRe = 1.0 + a1 * zRe[1] + a2 * zRe[2];
-        const double aIm = a1 * zIm[1] + a2 * zIm[2];
-        const double targetRe0 = hRe * aRe - hIm * aIm;
-        const double targetIm0 = hRe * aIm + hIm * aRe;
-        const double hMagnitude = math::Sqrt(hRe * hRe + hIm * hIm);
-        const double weight = 1.0 / (hMagnitude * (aRe * aRe + aIm * aIm));
-        const auto last = static_cast<std::size_t>(freeTaps);
-        // b_last = dc - sum of the others: the freeTaps taps multiply
-        // z^-k - z^-last, and dc z^-last moves to the target.
-        const double targetRe = targetRe0 - dc * zRe[last];
-        const double targetIm = targetIm0 - dc * zIm[last];
-        for (int j = 0; j < freeTaps; ++j)
-        {
-            const auto uj = static_cast<std::size_t>(j);
-            const double pjRe = zRe[uj] - zRe[last], pjIm = zIm[uj] - zIm[last];
-            right[uj] += weight * (pjRe * targetRe + pjIm * targetIm);
-            for (int l = 0; l < freeTaps; ++l)
-            {
-                const auto ul = static_cast<std::size_t>(l);
-                const double plRe = zRe[ul] - zRe[last], plIm = zIm[ul] - zIm[last];
-                normal[uj * 4 + ul] += weight * (pjRe * plRe + pjIm * plIm);
-            }
-        }
-    }
-    // Cholesky, in place: normal = L L^T.
-    for (int j = 0; j < freeTaps; ++j)
-    {
-        const auto uj = static_cast<std::size_t>(j);
-        double diagonal = normal[uj * 4 + uj];
-        for (int k = 0; k < j; ++k)
-            diagonal -= normal[uj * 4 + static_cast<std::size_t>(k)]
-                * normal[uj * 4 + static_cast<std::size_t>(k)];
-        diagonal = math::Sqrt(std::max(diagonal, 1.0e-300));
-        normal[uj * 4 + uj] = diagonal;
-        for (int i = j + 1; i < freeTaps; ++i)
-        {
-            const auto ui = static_cast<std::size_t>(i);
-            double value = normal[ui * 4 + uj];
-            for (int k = 0; k < j; ++k)
-                value -= normal[ui * 4 + static_cast<std::size_t>(k)]
-                    * normal[uj * 4 + static_cast<std::size_t>(k)];
-            normal[ui * 4 + uj] = value / diagonal;
-        }
-    }
-    std::array<double, 4> solution {};
-    for (int i = 0; i < freeTaps; ++i)
-    {
-        const auto ui = static_cast<std::size_t>(i);
-        double value = right[ui];
-        for (int k = 0; k < i; ++k)
-            value -= normal[ui * 4 + static_cast<std::size_t>(k)]
-                * solution[static_cast<std::size_t>(k)];
-        solution[ui] = value / normal[ui * 4 + ui];
-    }
-    for (int i = freeTaps - 1; i >= 0; --i)
-    {
-        const auto ui = static_cast<std::size_t>(i);
-        double value = solution[ui];
-        for (int k = i + 1; k < freeTaps; ++k)
-            value -= normal[static_cast<std::size_t>(k) * 4 + ui]
-                * solution[static_cast<std::size_t>(k)];
-        solution[ui] = value / normal[ui * 4 + ui];
-    }
-    PiezoSaddleFilter filter;
-    double sum = 0.0;
-    for (int k = 0; k < freeTaps; ++k)
-    {
-        filter.b[static_cast<std::size_t>(k)]
-            = static_cast<float>(solution[static_cast<std::size_t>(k)]);
-        sum += solution[static_cast<std::size_t>(k)];
-    }
-    filter.b[static_cast<std::size_t>(freeTaps)] = static_cast<float>(dc - sum);
-    filter.a1 = static_cast<float>(a1);
-    filter.a2 = static_cast<float>(a2);
-    return filter;
+    const circuits::PiezoSaddle saddle {
+        D::saddleMass, D::elementHz, D::elementLoss, D::bridgeConductance };
+    return saddle.DesignDirect(sampleRate, impedance);
 }
 
 void AcustraEngine::preparePiezoSaddleBank(double sampleRate) noexcept
@@ -14647,10 +12329,7 @@ void AcustraEngine::updatePiezoSaddleLoad(float impedance) noexcept
     const float mix = clamp(coordinate - static_cast<float>(lower), 0.0f, 1.0f);
     const auto& a = piezoSaddleBank_[static_cast<std::size_t>(lower)];
     const auto& b = piezoSaddleBank_[static_cast<std::size_t>(lower + 1)];
-    for (std::size_t tap = 0; tap < piezoSaddle_.b.size(); ++tap)
-        piezoSaddle_.b[tap] = a.b[tap] + mix * (b.b[tap] - a.b[tap]);
-    piezoSaddle_.a1 = a.a1 + mix * (b.a1 - a.a1);
-    piezoSaddle_.a2 = a.a2 + mix * (b.a2 - a.a2);
+    piezoSaddle_.Interpolate(a, b, mix);
     // Second-order Schur stability is a convex region in (a1,a2), and the
     // unit-DC numerator constraint is linear too. Interpolating these stable
     // designs preserves both (within float rounding). The direct-form input
@@ -15522,182 +13201,6 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
 // accepted 48 kHz decay at DC and 8 kHz (fs/4 below 32 kHz). Four allpasses
 // diffuse the input after an 8 ms delay. The room's own 9 kHz input pole and
 // the early reflections' 6.5 kHz pole retain the established spectral colour.
-// The legacy early table below is preserved for ablation. Directional mode
-// instead derives each receiver's delay and cardioid gain from the same ten
-// image paths in an explicit 5.2 x 4.1 x 2.7 m room. The source remains the
-// microphones' coherent mid; no unknown guitar radiation pattern is invented.
-// Corrected high-rate conversion uses matched anti-alias / anti-image FIRs;
-// their fixed group delay is taken out of the early and late input paths.
-void AcustraEngine::RoomAmbience::prepare(double hostRate,
-    bool directionalReflections, bool correctedRateConversion) noexcept
-{
-    rateConversion = correctedRateConversion;
-    decimation = std::max(1, static_cast<int>(math::Ceil(hostRate / RoomDesign::kMaximumRate)));
-    inverseDecimation = 1.0f / static_cast<float>(decimation);
-    const double rate = hostRate / decimation;
-    const int conversionDelay = rateConversion && decimation > 1 ? converterOrder : 0;
-    if (conversionDelay != 0)
-    {
-        // A passband through 3/8 of the internal rate, and at least 75 dB
-        // rejection from its Nyquist onwards. Unlike a box average / linear
-        // hold, the pair does not impose an extra sinc-cubed guitar EQ.
-        converterLength = converterOrder * decimation + 1;
-        const int order = converterLength - 1;
-        const double cutoff = 0.4375 / decimation;
-        double sum = 0.0;
-        for (int index = 0; index <= order; ++index)
-        {
-            const double offset = index - 0.5 * order;
-            const double window = 0.42 - 0.5 * math::Cos(2.0 * piDouble * index / order)
-                + 0.08 * math::Cos(4.0 * piDouble * index / order);
-            const double sinc = offset == 0.0 ? 2.0 * cutoff
-                : math::Sin(2.0 * piDouble * cutoff * offset) / (piDouble * offset);
-            const double coefficient = window * sinc;
-            converterCoefficients[static_cast<std::size_t>(index)]
-                = static_cast<float>(coefficient);
-            sum += coefficient;
-        }
-        for (int index = 0; index <= order; ++index)
-            converterCoefficients[static_cast<std::size_t>(index)]
-                = static_cast<float>(converterCoefficients[static_cast<std::size_t>(index)] / sum);
-        for (int part = 0; part < decimation; ++part)
-        {
-            auto& coefficients = converterPhases[static_cast<std::size_t>(part)];
-            coefficients.fill(0.0);
-            double phaseSum = 0.0;
-            for (int index = part; index <= order; index += decimation)
-                phaseSum += converterCoefficients[static_cast<std::size_t>(index)];
-            // Normalise each branch's DC gain, rather than inheriting the
-            // small phase-dependent gain from the window's truncation.
-            for (int index = part; index <= order; index += decimation)
-                coefficients[static_cast<std::size_t>(index / decimation)]
-                    = static_cast<float>(converterCoefficients[static_cast<std::size_t>(index)] / phaseSum);
-        }
-    }
-    prepareWet(hostRate, rate, conversionDelay, directionalReflections, rateConversion);
-    reset();
-}
-
-void AcustraEngine::RoomAmbience::reset() noexcept
-{
-    resetWet();
-    phase = 0;
-    accumulator = 0.0f;
-    previousLeft = previousRight = 0.0f;
-    converterInput.fill(0.0);
-    for (auto& pair : converterStereo)
-        pair = { 0.0, 0.0 };
-    converterInputHead = converterOutputHead = 0;
-}
-
-void AcustraEngine::RoomAmbience::process(float input, float& left,
-                                          float& right) noexcept
-{
-    // A room that has rung out holds exact zeros everywhere, so silence in
-    // is silence out without running it.
-    if (!active && input == 0.0f)
-    {
-        left = right = 0.0f;
-        return;
-    }
-    active = true;
-    if (rateConversion && decimation > 1)
-    {
-        converterInput[static_cast<std::size_t>(converterInputHead)]
-            = converterInput[static_cast<std::size_t>(converterInputHead + converterLength)]
-            = input;
-        if (phase == 0)
-        {
-            // The newest sample first: coefficient k takes the sample k old.
-            const double* samples = converterInput.data() + converterInputHead + converterLength;
-            // Four running sums taking the taps in turn: one sum waited on
-            // each of its 129 or more additions before the next. Each product
-            // of two floats is exact in double; only the order of the double
-            // additions changes, by about 1e-16 of the sum, which the float
-            // below almost always rounds away.
-            const auto tap = [&] (int coefficient)
-            {
-                return static_cast<double>(converterCoefficients[static_cast<std::size_t>(coefficient)])
-                    * samples[-coefficient];
-            };
-            double sum0 = 0.0, sum1 = 0.0, sum2 = 0.0, sum3 = 0.0;
-            int coefficient = 0;
-            for (; coefficient + 3 < converterLength; coefficient += 4)
-            {
-                sum0 += tap(coefficient);
-                sum1 += tap(coefficient + 1);
-                sum2 += tap(coefficient + 2);
-                sum3 += tap(coefficient + 3);
-            }
-            for (; coefficient < converterLength; ++coefficient)
-                sum0 += tap(coefficient);
-            const double filtered = (sum0 + sum1) + (sum2 + sum3);
-            step(filterInput(static_cast<float>(filtered)));
-            converterOutputHead = converterOutputHead == converterOrder
-                ? 0 : converterOutputHead + 1;
-            converterStereo[static_cast<std::size_t>(converterOutputHead)]
-                = converterStereo[static_cast<std::size_t>(converterOutputHead
-                                                           + converterOrder + 1)]
-                = { currentLeft, currentRight };
-        }
-        converterInputHead = converterInputHead + 1 == converterLength
-            ? 0 : converterInputHead + 1;
-        const auto& coefficients = converterPhases[static_cast<std::size_t>(phase)];
-        // The newest pair first: coefficient k takes the pair k samples old.
-        const auto* pairs = converterStereo[static_cast<std::size_t>(
-            converterOutputHead + converterOrder + 1)].data();
-        // Even and odd taps in two running sums, as the input's above.
-#if defined(__clang__) || defined(__GNUC__)
-        // Left and right in the two lanes, each lane its own pair of sums.
-        typedef double Vector __attribute__((vector_size(16), aligned(8), may_alias));
-        const auto tap = [&] (std::size_t coefficient)
-        {
-            Vector pair;
-            __builtin_memcpy(&pair, pairs - 2 * coefficient, sizeof(pair));
-            return coefficients[coefficient] * pair;
-        };
-        Vector even = { 0.0, 0.0 }, odd = { 0.0, 0.0 };
-        std::size_t coefficient = 0;
-        for (; coefficient + 1 < coefficients.size(); coefficient += 2)
-        {
-            even += tap(coefficient);
-            odd += tap(coefficient + 1);
-        }
-        for (; coefficient < coefficients.size(); ++coefficient)
-            even += tap(coefficient);
-        const Vector sum = even + odd;
-        left = static_cast<float>(sum[0]);
-        right = static_cast<float>(sum[1]);
-#else
-        double evenLeft = 0.0, evenRight = 0.0, oddLeft = 0.0, oddRight = 0.0;
-        for (std::size_t coefficient = 0; coefficient < coefficients.size(); ++coefficient)
-        {
-            const double weight = coefficients[coefficient];
-            const auto at = -2 * static_cast<std::ptrdiff_t>(coefficient);
-            (coefficient % 2 == 0 ? evenLeft : oddLeft) += weight * pairs[at];
-            (coefficient % 2 == 0 ? evenRight : oddRight) += weight * pairs[at + 1];
-        }
-        left = static_cast<float>(evenLeft + oddLeft);
-        right = static_cast<float>(evenRight + oddRight);
-#endif
-        phase = phase + 1 == decimation ? 0 : phase + 1;
-        return;
-    }
-    accumulator += filterInput(input);
-    if (++phase >= decimation)
-    {
-        phase = 0;
-        previousLeft = currentLeft;
-        previousRight = currentRight;
-        step(accumulator * inverseDecimation);
-        accumulator = 0.0f;
-    }
-    // Across a decimated step the output moves linearly to the new sample.
-    const float share = static_cast<float>(phase + 1) * inverseDecimation;
-    left = previousLeft + share * (currentLeft - previousLeft);
-    right = previousRight + share * (currentRight - previousRight);
-}
-
 void AcustraEngine::processIdleFlush(float samplePeak) noexcept
 {
     // The residue is a string-bridge equilibrium kept up by rounding: each

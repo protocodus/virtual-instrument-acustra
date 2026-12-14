@@ -29,7 +29,7 @@ struct AcustraEngineTestAccess
     static bool roomOptions(const AcustraEngine& engine, bool directional, bool conversion)
     {
         return engine.room_.directional == directional
-            && engine.room_.rateConversion == conversion;
+            && RoomAccess::rateConversion(engine.room_) == conversion;
     }
 };
 }
@@ -162,7 +162,7 @@ void aliasesAndImages()
     for (double rate : { 96000.0, 384000.0 })
     {
         auto room = acustra::AcustraEngineTestAccess::room(rate);
-        const double internal = rate / room->decimation;
+        const double internal = rate / room->Decimation();
         const double folded = internal / 2.0 - 4000.0;
         const auto low = tone(rate, folded, folded, true, true);
         const auto alias = tone(rate, internal - folded, folded, true, true);
@@ -176,13 +176,13 @@ void aliasesAndImages()
     for (double rate : { 96000.0, 176400.0, 192000.0, 384000.0, 768000.0 })
     {
         const auto room = acustra::AcustraEngineTestAccess::room(rate);
-        const double start = 0.5 / room->decimation;
+        const double start = 0.5 / room->Decimation();
         for (int bin = 0; bin <= 512; ++bin)
         {
             const double frequency = start + (0.5 - start) * bin / 512.0;
             std::complex<double> response {};
-            for (int index = 0; index < room->converterLength; ++index)
-                response += static_cast<double>(room->converterCoefficients[static_cast<std::size_t>(index)])
+            for (int index = 0; index < RoomAccess::converterLength(*room); ++index)
+                response += static_cast<double>(RoomAccess::converterCoefficients(*room)[static_cast<std::size_t>(index)])
                     * std::polar(1.0, -2.0 * pi * frequency * index);
             worstStop = std::max(worstStop, db(std::abs(response)));
         }

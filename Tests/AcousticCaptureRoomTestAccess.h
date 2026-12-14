@@ -41,6 +41,21 @@ struct AcousticCaptureRoomTestAccess
     {
         return finite(r.lines) && finite(r.early) && finite(r.diffusers);
     }
+
+    static bool rateConversion(const MultirateCaptureRoom& r) { return r.rateConversion; }
+    static int converterLength(const MultirateCaptureRoom& r) { return r.converterLength; }
+    static const auto& converterCoefficients(const MultirateCaptureRoom& r)
+    {
+        return r.converterCoefficients;
+    }
+
+    template<class Finite>
+    static bool buffersFinite(const MultirateCaptureRoom& r, Finite finite)
+    {
+        return buffersFinite(static_cast<const AcousticCaptureRoom&>(r), finite)
+            && finite(r.converterInput) && finite(r.converterStereo)
+            && finite(r.accumulator) && finite(r.previousLeft) && finite(r.previousRight);
+    }
 };
 
 } // namespace protocodus::dsp::reverbs

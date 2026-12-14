@@ -2,7 +2,7 @@
 #include "DSP/MeasuredBodyData.h"
 #include "DSP/MeasuredJointBodyData.h"
 #include "DSP/SteelBodyBlend.h"
-#include "DSP/PlayerBodyLoading.h"
+#include "ProtocodusDSP/Modal/StringBody.h"
 
 #include <algorithm>
 #include <array>
@@ -167,9 +167,9 @@ void testLawAndBracket()
     for (double f : { 45., 82., 102., 212., 337., 411., 555., 900., 3000., 9000. })
         for (float q : { .05f, 1.f, 4.f, 25.f, 60.f, 150.f })
         {
-            expect(acustra::detail::playerLoadedBodyQ(float(f), q, false) == q,
+            expect(protocodus::dsp::modal::PlayerLoadedQ(float(f), q, false) == q,
                    "disabled contact changed Q");
-            const double result = acustra::detail::playerLoadedBodyQ(float(f), q, true);
+            const double result = protocodus::dsp::modal::PlayerLoadedQ(float(f), q, true);
             expect(result > 0 && result < q,
                    "player loss left the positive-damping interval");
             expect(std::abs(result / independentlyLoadedQ(f, q) - 1.) < 2e-7,

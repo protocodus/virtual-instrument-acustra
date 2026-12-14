@@ -51,7 +51,7 @@ std::cout<<"rate,source_hz,observed_hz,baseline_db,candidate_db,reduction_db\n";
 for(double rate:{64001.,96000.,192000.})for(double hz:{8000.,18000.,22000.,30000.,42000.,52000.}) {
  if(hz>=rate/2)continue;
  auto reference=acustra::AcustraEngineTestAccess::room(rate);
- const double internal=rate/reference->decimation;
+ const double internal=rate/reference->Decimation();
  const double observed=std::abs(hz-std::round(hz/internal)*internal);
  double levels[2]{};
  for(int trial=0;trial<2;++trial) {
