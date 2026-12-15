@@ -2220,4 +2220,6 @@ private:
     std::array<std::array<AxialCellTable, 2>, stringCount> axialCellTables_ {};
 };
 
+static_assert(alignof(AcustraEngine) <= 8);
+
 } // namespace acustra
