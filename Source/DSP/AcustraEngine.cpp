@@ -43,9 +43,6 @@
 
 #include <algorithm>
 #include <cassert>
-#if !defined(PH_LIBCPP_NO_LONG_DOUBLE_MATH)
-#include <cmath>
-#endif
 #include <cstdlib>
 #include <limits>
 #include <type_traits>
@@ -2188,8 +2185,7 @@ void AcustraEngine::StringLoop::reset() noexcept
     delay.fill(0.0f);
     writeIndex = 0;
     setCurrentDelay(currentDelay);
-    allpassY1 = 0.0f;
-    allpassY2 = 0.0f;
+    thiran.Reset();
     readDelayValid = false;
     broadLossFilter.reset();
     lossFilter.reset();
@@ -2239,7 +2235,7 @@ void AcustraEngine::StringLoop::reset() noexcept
 void AcustraEngine::StringLoop::settle() noexcept
 {
     delay.fill(0.0f);
-    allpassY1 = allpassY2 = 0.0f;
+    thiran.Reset();
     broadLossFilter.reset();
     lossFilter.reset();
     bendingLossState.Reset();
@@ -2394,16 +2390,12 @@ ACUSTRA_FORCED_INLINE double AcustraEngine::StringLoop::readDelay(float samples)
     // history follows a reanchor. The two recursive output histories carry
     // across reads. For state reconstruction during coefficient changes,
     // see Valimaki, Laakso and Mackenzie, ICMC 1995, Sections 3.1-3.4.
-    filters::Thiran2<double> thiran { 0.0, 0.0, allpassY1, allpassY2 };
-    const double output = thiran.ProcessTap(
+    return thiran.ProcessTap(
         static_cast<double>(at(whole)),
         static_cast<double>(at(whole + 1)),
         static_cast<double>(at(whole + 2)),
         static_cast<double>(thiranFirst),
         static_cast<double>(thiranSecond));
-    allpassY2 = thiran.y2;
-    allpassY1 = thiran.y1;
-    return output;
 }
 ACUSTRA_FORCED_INLINE_END
 
@@ -2461,41 +2453,38 @@ void AcustraEngine::StringLoop::handoffDispersion(SecondOrderAllpass& section,
         };
         const double first = thiranFirst;
         const double second = thiranSecond;
-        double next = allpassY1;
-        double following = allpassY2;
+        const double prevY1 = thiran.y1;
+        const double prevY2 = thiran.y2;
         if (whole >= 2)
         {
-            filters::Thiran2<double> thiran { 0.0, 0.0, allpassY1, allpassY2 };
-            next = thiran.ProcessTap(static_cast<double>(at(whole)),
-                                     static_cast<double>(at(whole + 1)),
-                                     static_cast<double>(at(whole + 2)),
-                                     first, second);
-            following = thiran.ProcessTap(static_cast<double>(at(whole - 1)),
-                                          static_cast<double>(at(whole)),
-                                          static_cast<double>(at(whole + 1)),
-                                          first, second);
+            const double next = thiran.ProcessTap(static_cast<double>(at(whole)),
+                                                  static_cast<double>(at(whole + 1)),
+                                                  static_cast<double>(at(whole + 2)),
+                                                  first, second);
+            const double following = thiran.ProcessTap(static_cast<double>(at(whole - 1)),
+                                                       static_cast<double>(at(whole)),
+                                                       static_cast<double>(at(whole + 1)),
+                                                       first, second);
             section.x1 = following;
             section.x2 = next;
-            section.y1 = allpassY1;
-            section.y2 = allpassY2;
-            allpassY1 = thiran.y1;
-            allpassY2 = thiran.y2;
+            section.y1 = prevY1;
+            section.y2 = prevY2;
         }
         else
         {
-            section.x1 = following;
-            section.x2 = next;
-            section.y1 = allpassY1;
-            section.y2 = allpassY2;
-            allpassY1 = following;
-            allpassY2 = next;
+            section.x1 = prevY2;
+            section.x2 = prevY1;
+            section.y1 = prevY1;
+            section.y2 = prevY2;
+            thiran.y1 = prevY2;
+            thiran.y2 = prevY1;
         }
         setCurrentDelay(currentDelay - 2.0f);
     }
     else
     {
-        allpassY1 = section.y1;
-        allpassY2 = section.y2;
+        thiran.y1 = section.y1;
+        thiran.y2 = section.y2;
         section.Reset();
         setCurrentDelay(currentDelay + 2.0f);
     }
@@ -2708,44 +2697,25 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::StringLoop::advancePair(
         && normal.lossFilter.remapped == parallel.lossFilter.remapped)
     {
         using Double2 = math::Double2;
-        const auto allpass = [] (SecondOrderAllpass& s0, SecondOrderAllpass& s1,
-                                 Double2 input, float a1f, float a2f) noexcept
-        {
-            const Double2 a1 = Double2::Splat(a1f);
-            const Double2 a2 = Double2::Splat(a2f);
-            const Double2 x1 = Double2::Of(s0.x1, s1.x1);
-            const Double2 x2 = Double2::Of(s0.x2, s1.x2);
-            const Double2 y1 = Double2::Of(s0.y1, s1.y1);
-            const Double2 y2 = Double2::Of(s0.y2, s1.y2);
-            const Double2 output = math::MulAdd(
-                math::MulAdd(x2, x1 - y1, a1), input - y2, a2);
-            s0.x2 = x1[0];
-            s1.x2 = x1[1];
-            s0.x1 = input[0];
-            s1.x1 = input[1];
-            s0.y2 = y1[0];
-            s1.y2 = y1[1];
-            const Double2 flushed = math::FlushDenormal(output);
-            s0.y1 = flushed[0];
-            s1.y1 = flushed[1];
-            return output;
-        };
 
         Double2 delayed = Double2::Of(normal.advanceDelayAndRead(delaySmoothing),
                                       parallel.advanceDelayAndRead(delaySmoothing));
         if (normal.upperDispersionActive)
         {
-            delayed = allpass(normal.upperDispersion[1], parallel.upperDispersion[1],
-                              delayed, normal.upperDispersionCoefficients[2],
-                              normal.upperDispersionCoefficients[3]);
-            delayed = allpass(normal.upperDispersion[0], parallel.upperDispersion[0],
-                              delayed, normal.upperDispersionCoefficients[0],
-                              normal.upperDispersionCoefficients[1]);
+            delayed = filters::ProcessPair(
+                normal.upperDispersion[1], parallel.upperDispersion[1], delayed,
+                Double2::Splat(normal.upperDispersionCoefficients[2]),
+                Double2::Splat(normal.upperDispersionCoefficients[3]));
+            delayed = filters::ProcessPair(
+                normal.upperDispersion[0], parallel.upperDispersion[0], delayed,
+                Double2::Splat(normal.upperDispersionCoefficients[0]),
+                Double2::Splat(normal.upperDispersionCoefficients[1]));
         }
         if (normal.secondDispersionActive)
-            delayed = allpass(normal.secondDispersion, parallel.secondDispersion,
-                              delayed, normal.secondDispersionA1,
-                              normal.secondDispersionA2);
+            delayed = filters::ProcessPair(
+                normal.secondDispersion, parallel.secondDispersion, delayed,
+                Double2::Splat(normal.secondDispersionA1),
+                Double2::Splat(normal.secondDispersionA2));
         Double2 reflected = delayed;
         Double2 lowState = Double2::Of(normal.lossFilter.state, parallel.lossFilter.state);
         if (normal.lossFilter.remapped)
@@ -2787,8 +2757,10 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::StringLoop::advancePair(
             reflected -= filters::UnitDcState::TakePair(normal.constantLossState, parallel.constantLossState,
                                                         reflected, c0, c1, a1, a2);
         }
-        reflected = allpass(normal.dispersion, parallel.dispersion, reflected,
-                            normal.dispersionA1, normal.dispersionA2);
+        reflected = filters::ProcessPair(
+            normal.dispersion, parallel.dispersion, reflected,
+            Double2::Splat(normal.dispersionA1),
+            Double2::Splat(normal.dispersionA2));
         normal.advanceReleaseGain(releaseGain);
         parallel.advanceReleaseGain(releaseGain);
         const Double2 gains = Double2::Of(static_cast<double>(normal.loopGain),
@@ -6229,37 +6201,16 @@ void AcustraEngine::updateReleaseJoinWindow(Voice& voice) noexcept
     // integer duration into an extra sample (e.g. 4425 + 2e-13). Only remove
     // numerical residue near a positive integer: a genuinely sub-sample
     // positive interval still rounds up to one, even at DBL_MAX tempo.
-#if defined(PH_LIBCPP_NO_LONG_DOUBLE_MATH)
-    // Jukebox represents both types with binary64 precision but exposes
-    // only double math overloads. These casts lose no precision there;
-    // desktop targets retain their wider long-double calculation below.
-    // The SDK's analyzer impersonates __phdsp__ on an x86 desktop target
-    // with wider long double. Enforce this on actual DSP compilation.
-#if !defined(__clang_analyzer__)
-    static_assert(std::numeric_limits<long double>::digits == std::numeric_limits<double>::digits
-        && std::numeric_limits<long double>::max_exponent == std::numeric_limits<double>::max_exponent
-        && std::numeric_limits<long double>::min_exponent == std::numeric_limits<double>::min_exponent,
-        "Restricted math needs identical double and long-double precision");
-#endif
     const long double nearest = math::Round(static_cast<double>(duration));
-#else
-    const long double nearest = std::round(duration);
-#endif
     const long double tolerance = std::min(0.125L,
         8.0L * std::numeric_limits<double>::epsilon() * std::max(1.0L, duration));
-#if defined(PH_LIBCPP_NO_LONG_DOUBLE_MATH)
     const long double residue = math::Abs(static_cast<double>(duration - nearest));
-#else
-    const long double residue = std::abs(duration - nearest);
-#endif
     if (nearest >= 1.0L && residue <= tolerance)
         duration = nearest;
-#if defined(PH_LIBCPP_NO_LONG_DOUBLE_MATH)
     const long double samples = math::Ceil(static_cast<double>(duration));
-#else
-    const long double samples = std::ceil(duration);
-#endif
-    voice.releaseJoinWindowSamples = static_cast<std::uint64_t>(samples);
+    voice.releaseJoinWindowSamples = samples >= static_cast<long double>(maximum)
+        ? maximum
+        : static_cast<std::uint64_t>(samples);
 }
 
 void AcustraEngine::processPendingRelease(Voice& voice, int stringIndex) noexcept

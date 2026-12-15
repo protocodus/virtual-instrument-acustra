@@ -206,7 +206,7 @@ struct AcustraEngineTestAccess
                     return section.x1 == 0.0 && section.x2 == 0.0
                         && section.y1 == 0.0 && section.y2 == 0.0;
                 };
-                if (loop.allpassY1 != 0.0 || loop.allpassY2 != 0.0
+                if (loop.thiran.y1 != 0.0 || loop.thiran.y2 != 0.0
                     || loop.lossFilter.state != 0.0 || loop.broadLossFilter.state != 0.0
                     || loop.bendingLossState.u1 != 0.0 || loop.bendingLossState.u2 != 0.0
                     || loop.constantLossState.u1 != 0.0 || loop.constantLossState.u2 != 0.0

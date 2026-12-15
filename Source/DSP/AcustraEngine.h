@@ -817,8 +817,7 @@ private:
         SecondOrderAllpass secondDispersion {};
         std::array<SecondOrderAllpass, 2> upperDispersion {};
         // The fractional-delay allpass's state: its two previous outputs.
-        double allpassY1 { 0.0f };
-        double allpassY2 { 0.0f };
+        protocodus::dsp::filters::Thiran2<double> thiran {};
         // Its coefficients for the last fraction read: once a delay has
         // slewed to its target the fraction repeats, and the two double
         // divisions that design it give the same coefficients again.

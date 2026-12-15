@@ -176,7 +176,7 @@ void seed(Loop& loop, std::size_t size, int wave)
     // Nonzero memories must survive the contact unchanged.
     loop.bendingLossState.previousInput = 0.23f; loop.bendingLossState.previousDifference = -0.17f;
     loop.constantLossState.u1 = 0.31f; loop.constantLossState.u2 = -0.19f;
-    loop.allpassY1 = 0.27f; loop.allpassY2 = -0.11f;
+    loop.thiran.y1 = 0.27f; loop.thiran.y2 = -0.11f;
     loop.gestureContact.memory = 0.2f;
     loop.gestureContact.previousIncoming = {0.1f, -0.4f};
     loop.targetDelay = 73.25f;
@@ -195,7 +195,7 @@ bool same(const Loop& expected, const Loop& actual)
         && actual.targetDelay == 73.25f
         && actual.bendingLossState.previousInput == 0.23f && actual.bendingLossState.previousDifference == -0.17f
         && actual.constantLossState.u1 == 0.31f && actual.constantLossState.u2 == -0.19f
-        && actual.allpassY1 == 0.27f && actual.allpassY2 == -0.11f
+        && actual.thiran.y1 == 0.27f && actual.thiran.y2 == -0.11f
         && actual.gestureContact.memory == 0.2f
         && actual.gestureContact.previousIncoming == std::array<float, 2>{0.1f, -0.4f}
         && actual.loopGainTransitionSamples == 17

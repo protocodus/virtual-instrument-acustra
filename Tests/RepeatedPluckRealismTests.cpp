@@ -574,7 +574,7 @@ double slopeEnergy(const Access::Loop& loop)
 
 std::array<double, 24> filterMemory(const Access::Loop& loop)
 {
-    return { loop.allpassY1, loop.allpassY2, loop.thiranFraction,
+    return { loop.thiran.y1, loop.thiran.y2, loop.thiranFraction,
         loop.thiranFirst, loop.thiranSecond, loop.bendingLossState.u1,
         loop.bendingLossState.u2, loop.bendingLossState.previousInput, loop.bendingLossState.previousDifference,
         loop.constantLossState.previousInput, loop.constantLossState.previousDifference,
@@ -681,7 +681,7 @@ void testRingingContactIsPassiveAtTheActualFractionalPoint()
                             0.2 + 0.6 * std::sin(angle + phase)
                             + 0.17 * std::cos(3.0 * angle - phase));
                     }
-                    original.allpassY1 = 0.23f; original.allpassY2 = -0.19f;
+                    original.thiran.y1 = 0.23f; original.thiran.y2 = -0.19f;
                     original.bendingLossState.u1 = -0.11f; original.bendingLossState.u2 = 0.31f;
                     original.bendingLossState.previousInput = 0.17f; original.bendingLossState.previousDifference = -0.07f;
                     original.constantLossState.previousInput = 0.29f; original.constantLossState.previousDifference = -0.05f;

@@ -61,7 +61,7 @@ struct AcustraEngineTestAccess
             for (const auto* loop : { &voice.loops[0], &voice.loops[1], &voice.tailLoop, &voice.tailParallelLoop })
             {
                 result.insert(result.end(), loop->delay.begin(), loop->delay.end());
-                result.insert(result.end(), { double(loop->writeIndex), loop->allpassY1, loop->allpassY2,
+                result.insert(result.end(), { double(loop->writeIndex), loop->thiran.y1, loop->thiran.y2,
                     loop->bendingLossState.previousInput,
                     loop->bendingLossState.previousDifference,
                     loop->bendingLossState.u1,
