@@ -29,9 +29,9 @@ void directTapReference(Loop& loop,
 {
     if (!(position > 0.0f && position < 1.0f))
         return;
-    const float period = loop.currentDelay;
-    const int length = std::clamp(static_cast<int>(std::ceil(period)) + 1,
+    const int length = std::clamp(static_cast<int>(std::ceil(loop.currentDelay)) + 1,
                                   4, static_cast<int>(loop.delay.size()) - 2);
+    const float period = std::min(loop.currentDelay, static_cast<float>(length - 1));
     const auto at = [&] (int age) -> float&
     {
         return loop.delay[static_cast<std::size_t>(
@@ -41,10 +41,20 @@ void directTapReference(Loop& loop,
     // read prehistory rather than rounding the period/contact to a grid.
     const float travel = 0.5f * period * position;
     const float reflected = period - travel;
-    const int directAge = static_cast<int>(travel);
-    const int reflectedAge = static_cast<int>(reflected);
-    const double directFraction = travel - directAge;
-    const double reflectedFraction = reflected - reflectedAge;
+    int directAge = static_cast<int>(travel);
+    int reflectedAge = static_cast<int>(reflected);
+    double directFraction = travel - directAge;
+    double reflectedFraction = reflected - reflectedAge;
+    if (directAge >= length - 1)
+    {
+        directAge = length - 2;
+        directFraction = 1.0;
+    }
+    if (reflectedAge >= length - 1)
+    {
+        reflectedAge = length - 2;
+        reflectedFraction = 1.0;
+    }
     std::array<std::array<int, 8>, 2> ages {};
     std::array<std::array<double, 8>, 2> weights {};
     ages[0] = { reflectedAge, reflectedAge + 1, directAge, directAge + 1 };
