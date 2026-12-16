@@ -5,6 +5,34 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-16 — The 2.6 dB microphone bound stays until the Pick is fixed, 1.9.79
+
+The owner asked for 1.9.78's bound on the 500 Hz, 1 kHz and 1.4 kHz
+microphone sections to be repaired at its cause. A full refit of the
+generated table to GuitarSet, the Martin HD28 and the Eastman E1D was no
+repair: it cut 79-157 Hz by 6-9.5 dB and lifted 0.8-2.5 kHz by 2-5 dB,
+several sections on their bounds. `Tools/FitCaptureVoicing.py` keeps the
+shelf, air and bound refinements out of what it refits but not the
+construction dips (air mode, mid band), so a refit fills the dips back in.
+With the default construction's dips (94 and 460 Hz) added to the refit's
+target, the mids refit to the October table: over 315 Hz-3.2 kHz the
+uncapped table sits 2.64 dB rms from that target, the bounded one 3.34 and a
+top peak at 1.8 kHz 2.31. Against the Eastman takes (model minus recording;
+the E4-C6 octave, then every overtone at 0.9-1.6 kHz) the bound leaves
+Finger 2.2 and 3.1 dB dull and Pick 2.4 and 1.9 dB bright; without it Finger
+is within 0.6 dB and Pick 5.4 and 5.6 dB bright. The bound hides the Pick's
+excess 2nd to 4th harmonics.
+
+The comparison played README demos 01, 02, 04 and 06, whole-file RMS
+matched. A was 1.9.78. B removed the bound and kept the October table
+and the plate damping, re-levelled. C was B with the top peak at 1.8 kHz and
+the 500 Hz and 1 kHz sections refitted around it, re-levelled. B and C trip the 13 December
+guards: the octave rise reads 11.25 and 10.56 dB against 6.5, and the Parlor D#5
+octave on the high E string goes past its limits. C also moves the palm-muted
+Pick's presence out of its window. The owner chose **A** on the decision card
+that followed the A/B page. The bound stays until the Pick's harmonics match
+the recordings. 1.9.79 keeps 1.9.78's voicing and re-levels the constructions.
+
 ## 2026-12-16 — Saved 1.3.3 songs keep 1.9.78's voicing
 
 The Rack device's `AllPatchRenderTest` held four overtones of saved 1.3.3

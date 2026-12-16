@@ -39,6 +39,13 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.79 — 2026-12-16 — Pick constructions back at the shared loudness
+
+- 1.9.78's gentler microphone contour left every Pick construction
+  1.3–1.8 LU under the loudness the other constructions are levelled to.
+  Every construction is levelled again; the default construction and the
+  pickup keep their levels, and the sound is otherwise unchanged.
+
 ### 1.9.78 — 2026-12-13 — Softer octave emphasis through the microphones
 
 - Three overlapping corrections made high notes sound metallic, especially
