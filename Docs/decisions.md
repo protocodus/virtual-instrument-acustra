@@ -5,6 +5,19 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-16 — Saved 1.3.3 songs keep 1.9.78's voicing
+
+The Rack device's `AllPatchRenderTest` held four overtones of saved 1.3.3
+songs (fingered D3 H8, G3 H5, picked G4 and C5 H3, all at 0.98–1.57 kHz)
+to released 1.3.3. 1.9.78 put all four outside their window. Removing its
+changes one at a time showed the 2.6 dB microphone bound costs 1.8–5.9 dB
+of them and the upper plate damping 0.1–0.7 dB. The CC0 Eastman E1D takes
+put the same overtones below 1.3.3's. The owner heard an A/B of those
+songs through the Rack adapter: A was 1.9.78, B was 1.9.78 with both
+changes removed, 1.9.77's balance. Whole-file RMS was matched. The owner
+chose **A**, so the check now follows 1.9.78, and asked for the bound to be
+repaired at its cause.
+
 ## 2026-12-13 — Microphone balance and Jumbo Steel Pick, 1.9.78
 
 The owner selected **C** for main. A was 1.9.77. B bounded the three
