@@ -214,7 +214,15 @@ inline constexpr PhysicalCalibration fittedPhysicalCalibration {
     // v^0.4921875, toward B, the half-loss snap's 0.828125 v^1.015625, so
     // 0.58203125 v^0.85859375. The listener heard B's pick as "too intense"
     // and asked for 70% of it. The pick burst stays at zero (both endpoints).
-    0.58203125f, 0.85859375f,
+    // 2026-12-16, the owner's choice from an A-B-C set (Docs/decisions.md):
+    // 0.9, with the 0.06 mm edge below. Against the Eastman E1D's 49 picked
+    // notes the Set 14 release left the Pick 2-7.5 dB short from 2 to 8 kHz
+    // (recording minus model per octave, 3.57 dB rms). Of the sharper
+    // releases tried, share 1.2 with an instant release came closest
+    // (1.73 dB rms, corpus score 5.743 -> 5.606); the owner chose the letter
+    // halfway to it, these two values (2.40 dB rms, 5.637). The exponent is
+    // unchanged.
+    0.9f, 0.85859375f,
     // The plectrum edge, fitted on the picked archtop training rows rendered
     // with Pick (the pick-release stage's steel objective 5.917 / 5.915 /
     // 5.943 at 0.10 / 0.15 / 0.20 mm before and 5.3985 / 5.3664 / 5.3842
@@ -229,7 +237,12 @@ inline constexpr PhysicalCalibration fittedPhysicalCalibration {
     // the way from C's 0.1216796875 mm toward B's 0.1138671875 mm, both
     // refitted with the pluck around their bending loss on the Fylde
     // bridge's training rows.
-    0.1162109375e-3f,
+    // 2026-12-16, the owner's choice from an A-B-C set (Docs/decisions.md):
+    // 0.06 mm with the share above. It sits further under a real pick's
+    // rounded edge for the reason given above. The instant release (zero)
+    // came closer to the recording but no longer releases a soft stroke
+    // darker than a hard one.
+    0.06e-3f,
     // The wound strings' winding friction, 2026-10-10
     // (Docs/research/string-hf-loss-2026-10-10.md). Until then the wound strings lost
     // their grime and friction through the bending law alone, at a by-ear

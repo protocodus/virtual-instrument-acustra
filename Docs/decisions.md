@@ -5,6 +5,93 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-16 — The Pick lets go more sharply, 1.9.80 (an A–B–C set sent; the owner chose B)
+
+**What was being decided.** After keeping the microphone bound (the entry
+below), the owner asked for the Pick to be fixed. Two things set it apart
+from the Eastman E1D's picked take (CC0), measured against the Finger take
+on the 38 notes played both ways and on all 49 picked notes:
+
+- **Its 3rd and 4th harmonics.** Pick minus Finger, the model's H3/H1 and
+  H4/H1 stand 6.6 and 10.4 dB over the recording's. Traube–Smith comb fits
+  of each note's plucking point (`Tools/ExtractExcitation.py`'s estimator)
+  put the recorded Pick at a median 0.24, 0.24 and 0.26 of the string by
+  register (MIDI 40-52, 53-63, 64-84) and the model's at 0.10, 0.08 and
+  0.11: 60 mm from the saddle, released 1.3.3's place, against about
+  150-165 mm. On Finger the two agree (0.21, 0.23, 0.21 against 0.20,
+  0.23, 0.21).
+- **Its top end.** Recording minus model per octave over the first second,
+  each side normalised to its own power, mean over the 49 notes:
+  -1.8, +1.0, +0.8, +3.2, +2.3 and +7.5 dB from 250 Hz to 8 kHz, 3.57 dB rms.
+
+**The pick's place was tried and is not shipped.** At 1.1 of the Finger's
+distance (`pickHandDistanceRatio`, the recorded pair's median ratio) the
+model's Pick reads 0.21-0.22 and its H2-H4 come within 4 dB of the
+recording, but H5-H8 fall 10.8-14.4 dB short and seven suites fail,
+among them the palm-muted Pick's 0.5-1 kHz share (-21.6 dB against 1.3.3's
+-10.9) and a repeated chord's level (6.1 dB jumps). With an instant release
+and a share of 1.2 or 2.0 at that place, H5-H8 stay 3.6-6.5 dB short, the
+per-octave error below is 3.1-3.7 dB rms against 1.9.79's 3.57, and the
+corpus score is worse (5.81-5.84 against 5.74). This model cannot play that
+player at their place yet, so the Pick stays at 60 mm and its 3rd and 4th
+harmonics stay as they are.
+
+**The release.** The top end follows how sharply the plectrum lets go: the
+release velocity share and the edge the string slides round, chosen by ear
+in Set 14 (2026-09-28) at 0.58 v^0.86 and 0.116 mm. That choice predates
+1.9.36's correction of the release velocity's direction. Contact width, the
+share of the stroke that goes into the top and the pick's place were swept
+on the owner's Mac and do not close the gap. Rendered through
+`AcustraExternalCorpusRenderer` with the shipping wound-string loss:
+
+| Letter | Release | 250 | 500 | 1k | 2k | 4k | 8k | rms | Corpus score |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1.9.79: 0.58203125, 0.116 mm | -1.8 | +1.0 | +0.8 | +3.2 | +2.3 | +7.5 | 3.57 | 5.743 |
+| B | 0.9, 0.06 mm | -1.5 | +1.1 | +0.4 | +2.1 | -0.2 | +5.1 | 2.40 | 5.637 |
+| C | 1.2, instant | -1.2 | +1.3 | +0.1 | +1.3 | -2.2 | +2.9 | 1.73 | 5.606 |
+
+C is the closest of the releases tried. B is halfway to it, a direction
+between two settings and not a fit. The exponent is unchanged in all three.
+
+**The letters.** README demos 04 Jumbo Steel Pick, 05 Palm Muted Steel Pick
+and 08 Piezo Stage Steel through `RenderAcustraPresetDemos` at 48 kHz, each
+letter's Pick constructions re-levelled
+(`CalibrateConstructionLoudness.py --write-header --pickings pick`, whose
+`--check` passes). B and C were matched to A on whole-file RMS (B +0.12,
++0.37 and +0.44 dB; C +0.28, +0.75 and +0.64 dB). Matched, B carries
+1.7-2.2 dB more at 4-8 kHz and 0.2-0.7 dB less bass than A, and C 3.1-3.8 dB
+more and 0.4-1.5 dB less. A second set played the same letters on a
+16-second phrase of single notes, a picked line and strums, with 1.9.78 as
+A. Neither set was committed.
+
+**The checks.** B fails one fixture, corrected beside it: at 141 mm the
+restrained pick burst no longer lowers the mixed early 4-16 kHz band on soft
+E4 (+0.019 dB), the partial cancellation the panel fixture already allows
+on that contact, and its isolated burst still halves. C fails four suites:
+with no edge a soft stroke is no longer released darker than a hard one,
+the restrained burst's effect falls under its review bound, the palm-muted
+Pick's 2-4 kHz share reads -10.62 dB against 1.3.3's -12.95 ± 1.25, and the
+piezo's clipping at full drive aliases at -58.5 dB against -60. The Rack's
+saved-song check holds all three (Pick G4 H3 -2.37, -2.32, -2.18 dB; C5 H3
++2.50, +2.52, +2.61 dB against 1.9.78's, ± 6).
+
+**The owner chose B** on the decision card that followed the A/B/C page.
+That licenses B's two values and nothing else; the record does not say
+whether the sets were heard.
+
+**The bound.** A sharper release raises the Pick's 0.9-1.6 kHz overtones
+against the recording (+1.1 dB in A, +2.0 in B, +2.7 in C), so B does not
+let the 2.6 dB microphone bound come off. Its cause, the Pick's 3rd and 4th
+harmonics, is the pick's place, which the paragraph above leaves at 60 mm.
+
+**A stale copy.** `OptimizePhysicalModel.SHIPPING`, the vector
+`BenchmarkOpenCorpora` renders with by default, still held the wound
+strings' bending loss from before 2026-10-10 (0.0023, not 0.0175), so its
+renders were not quite the shipping engine, a small effect on the Mac's
+capture refit. It now holds 1.9.80's values, and
+`Acustra.CalibrationVector` compares it with the header through the
+renderer's new `--shipping`.
+
 ## 2026-12-16 — The 2.6 dB microphone bound stays until the Pick is fixed, 1.9.79
 
 The owner asked for 1.9.78's bound on the 500 Hz, 1 kHz and 1.4 kHz
