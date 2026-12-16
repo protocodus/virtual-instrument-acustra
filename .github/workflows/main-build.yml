@@ -45,9 +45,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Ninja
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build
+        run: ./scripts/apt-install.sh ninja-build
 
       - name: Render the preset demos
         # The shared renderer fails unless Docs/audio/midi holds one phrase
@@ -99,9 +97,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Ninja
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build
+        run: ./scripts/apt-install.sh ninja-build
 
       - name: Build the libFuzzer harness under ASan + UBSan
         run: |
