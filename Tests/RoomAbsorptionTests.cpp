@@ -48,9 +48,9 @@ double magnitude(double gain, double pole, double frequency, double rate)
         * std::exp(std::complex<double>(0.0, -2.0 * pi * frequency / rate))));
 }
 
-double decay(double gain, double pole, int length, double frequency, double rate)
+double decay(double gain, double pole, double effectiveLength, double frequency, double rate)
 {
-    return -3.0 * std::log(10.0) * length
+    return -3.0 * std::log(10.0) * effectiveLength
         / (rate * std::log(magnitude(gain, pole, frequency, rate)));
 }
 } // namespace
@@ -64,12 +64,14 @@ int main()
     };
     std::array<float, 8> referenceGain {}, referencePole {};
     const auto reference = acustra::AcustraEngineTestAccess::room(48000.0);
+    const double refScatterMean = RoomAccess::scatterMeanDelay(*reference);
     for (std::size_t line = 0; line < referenceLengths.size(); ++line)
     {
+        const double refEffectiveLength = static_cast<double>(referenceLengths[line]) + refScatterMean;
         const double low = std::pow(10.0,
-            -3.0 * referenceLengths[line] / (0.45f * 48000.0));
+            -3.0 * refEffectiveLength / (0.45f * 48000.0));
         const double high = std::pow(10.0,
-            -3.0 * referenceLengths[line] / (0.15f * 48000.0));
+            -3.0 * refEffectiveLength / (0.15f * 48000.0));
         const double pole = (low - high) / (low + high);
         referencePole[line] = static_cast<float>(pole);
         referenceGain[line] = static_cast<float>(low * (1.0 - pole));
@@ -99,10 +101,12 @@ int main()
             expect(std::isfinite(gain) && std::isfinite(pole)
                        && pole >= 0.0 && pole < 1.0 && dc > 0.0 && dc < 1.0,
                    "absorption is not passive at " + std::to_string(hostRate));
-            const double low = decay(gain, pole, RoomAccess::lengths(*room)[line], 0.0, rate);
-            const double high = decay(gain, pole, RoomAccess::lengths(*room)[line], frequency, rate);
+            const double effLength = static_cast<double>(RoomAccess::lengths(*room)[line])
+                + RoomAccess::scatterMeanDelay(*room);
+            const double low = decay(gain, pole, effLength, 0.0, rate);
+            const double high = decay(gain, pole, effLength, frequency, rate);
             const double target = decay(referenceGain[line], referencePole[line],
-                referenceLengths[line], frequency, 48000.0);
+                static_cast<double>(referenceLengths[line]) + refScatterMean, frequency, 48000.0);
             worstLow = std::max(worstLow, std::abs(low / 0.45f - 1.0));
             worstHigh = std::max(worstHigh, std::abs(high / target - 1.0));
             ++checked;

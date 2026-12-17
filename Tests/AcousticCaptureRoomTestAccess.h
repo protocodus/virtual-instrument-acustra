@@ -11,6 +11,7 @@ struct AcousticCaptureRoomTestAccess
     static const auto& absorptionGain(const AcousticCaptureRoom& r) { return r.absorptionGain; }
     static const auto& absorptionPole(const AcousticCaptureRoom& r) { return r.absorptionPole; }
     static const auto& lengths(const AcousticCaptureRoom& r) { return r.lengths; }
+    static double scatterMeanDelay(const AcousticCaptureRoom& r) { return r.ScatterMeanDelay(); }
     static const auto& sideState(const AcousticCaptureRoom& r) { return r.sideHighpassState; }
 
     static bool mode(const MultirateCaptureRoom& r, bool directional, bool conversion)

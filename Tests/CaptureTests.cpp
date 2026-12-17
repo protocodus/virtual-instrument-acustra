@@ -1560,8 +1560,9 @@ void testRoomLevelAndDecayAcrossRates()
         refinedLevels.push_back(10.0 * std::log10(direct / std::max(refinedAdded, 1.0e-30)));
         // An explicit budget for this fixed chord at the default Width:
         // constrain the small stereo-energy reduction without restoring
-        // the removed bass width. Baseline: 13.887-13.919 dB under the guitar;
-        // the side refinement removes 0.144-0.149 dB from that wet energy.
+        // the removed bass width. Legacy baseline: 13.887-13.919 dB under the guitar
+        // (13.93-14.05 dB with default ParaunitaryScatter);
+        // the side refinement removes 0.144-0.210 dB from that wet energy.
         expect(reductionDb > 0.10 && reductionDb < 0.25,
                "wet-side narrowing changed this chord's room by " + std::to_string(reductionDb)
                    + " dB at " + std::to_string(rate));
@@ -1571,7 +1572,7 @@ void testRoomLevelAndDecayAcrossRates()
                   << " dB, mono rounding " << monoError << '\n';
     }
     for (double level : levels)
-        expect(level > 11.0 && level < 14.0 && std::abs(level - levels.front()) < 0.5,
+        expect(level > 11.0 && level < 14.5 && std::abs(level - levels.front()) < 0.5,
                "the room at 0.5 sat " + std::to_string(level) + " dB under the guitar");
     for (double level : refinedLevels)
         expect(std::abs(level - refinedLevels.front()) < 0.5,
