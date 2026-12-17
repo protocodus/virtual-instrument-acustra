@@ -3,8 +3,9 @@
 
 OptimizePhysicalModel.NAMES is the calibration vector the renderer takes.
 Its usage must list one argument per value, README must give the same
-count, and the renderer must accept the full vector and no other length
-(previous schemas took 37 or 48 values).
+count, the renderer must accept the full vector and no other length
+(previous schemas took 37 or 48 values), and OptimizePhysicalModel.SHIPPING
+must hold the header's fittedPhysicalCalibration.
 
     CalibrationVectorTests.py EXTERNAL_CORPUS_RENDERER
 """
@@ -13,6 +14,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Tools"))
@@ -44,6 +47,20 @@ def main() -> int:
             failures.append(f"README no longer says {pattern!r}")
         failures.extend(f"README says {value} for {pattern!r}, the vector has {count}"
                         for value in found if int(value) != count)
+    # The tools' shipping vector is the header's: BenchmarkOpenCorpora renders
+    # with it by default, and on 2026-12-16 it was found still holding the
+    # wound strings' bending loss from before 2026-10-10 (0.0023, not 0.0175).
+    printed = subprocess.run([str(renderer), "--shipping"], capture_output=True,
+                             text=True, check=True).stdout.split()
+    # %.9g round-trips a float32, so both sides compare as float32.
+    header = [float(value) for value in printed]
+    if len(header) != count:
+        failures.append(f"{renderer.name} --shipping printed {len(header)} values, "
+                        f"the vector has {count}")
+    failures.extend(f"OptimizePhysicalModel.SHIPPING {name} = {value:.9g}, "
+                    f"the header has {built:.9g}"
+                    for name, value, built in zip(optimiser.NAMES, optimiser.SHIPPING, header)
+                    if np.float32(value) != np.float32(built))
     # The renderer takes the full shipping vector and refuses a short one or
     # previous schemas' 37 and 48.
     shipping = [format(float(value), ".9g") for value in optimiser.SHIPPING]

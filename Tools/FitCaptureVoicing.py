@@ -61,10 +61,15 @@ Protocol (deterministic; no audio is committed or downloaded):
    of 70 Hz-11 kHz 0.35; outside it nothing is fitted (the recordings' rumble
    below and hiss above are not the guitar's).
 5. Fit. The native renders carry the generated voicing plus the authored
-   refinements in MicrophoneBalanceData.h. Read both headers and add the
-   current balanced contour to the measured consensus when fitting the
-   generated base. The authored refinement remains a separate runtime step;
-   otherwise a later refit would subtract and cancel that refinement.
+   refinements in MicrophoneBalanceData.h: the balanced shelf and peaks, and
+   the construction's dips at its air mode and mid-band peak. Read both
+   headers, take the dips' centres from ``--renderer`` (an
+   AcustraPerformanceRenderer, ``--capture-dips``: the default construction,
+   which every source above renders), and add the whole refinement to the
+   measured consensus when fitting the generated base. The authored
+   refinement remains a separate runtime step; otherwise a later refit
+   would subtract and cancel it. Before 2026-12-16 the dips were left out,
+   so a refit filled them back in (Docs/decisions.md, 2026-12-16).
    The section structure is fixed - a low shelf at 120 Hz (Q 0.7) and peaks
    at 125, 250, 500, 1000 and 1400 Hz (Q 1.2) - and only the gains are
    fitted, bounded to +-6 dB, by least squares on each band's
@@ -87,7 +92,8 @@ Protocol (deterministic; no audio is committed or downloaded):
 
 Usage:
 
-    python3 Tools/FitCaptureVoicing.py --bank B --open O --guitarset G \\
+    python3 Tools/FitCaptureVoicing.py --renderer build-dsp/AcustraPerformanceRenderer \\
+        --bank B --open O --guitarset G \\
         [--guitarset-mono GM] [--observation matched|mid] \\
         [--json report.json] [--write-header] [--level-db DB]
     python3 Tools/FitCaptureVoicing.py --self-test
@@ -106,6 +112,7 @@ import argparse
 import json
 import math
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -213,14 +220,38 @@ def read_balance(path: Path | None = None) -> dict[str, float]:
     text = path.read_text(encoding="utf-8")
     adjustments = {}
     for name in ("originalBassShelfAdjustmentDb", "originalAirPeakAdjustmentDb",
-                 "originalCaptureLevelAdjustmentDb", "originalMidContourLimitDb"):
+                 "originalCaptureLevelAdjustmentDb", "originalMidContourLimitDb",
+                 "originalAirModeDipDb", "originalAirModeDipQ",
+                 "originalMidPeakDipDb", "originalMidPeakDipQ"):
         matches = re.findall(r"\b" + name + r"\s*=\s*([-+0-9.eE]+)f\s*;", text)
         if len(matches) != 1 or not math.isfinite(float(matches[0])):
             raise ValueError(f"{path}: expected one finite numeric {name}")
         adjustments[name] = float(matches[0])
     if adjustments["originalMidContourLimitDb"] < 0:
         raise ValueError(f"{path}: midrange limit must be nonnegative")
+    if adjustments["originalAirModeDipQ"] <= 0 or adjustments["originalMidPeakDipQ"] <= 0:
+        raise ValueError(f"{path}: dip widths must be positive")
     return adjustments
+
+
+def dip_sections(adjustments: dict[str, float], dips: tuple[float, float]) -> list:
+    """The construction's capture dips, as the engine's CaptureFilter adds them."""
+    air_hz, mid_hz = dips
+    return ([("Peak", air_hz, adjustments["originalAirModeDipDb"],
+              adjustments["originalAirModeDipQ"])] if air_hz > 0 else []) + (
+        [("Peak", mid_hz, adjustments["originalMidPeakDipDb"],
+          adjustments["originalMidPeakDipQ"])] if mid_hz > 0 else [])
+
+
+def capture_dips(renderer: Path) -> tuple[float, float]:
+    """The default construction's dip centres, from the build under test."""
+    output = subprocess.run([str(renderer), "--capture-dips"], check=True,
+                            capture_output=True, text=True).stdout
+    values = dict(line.split() for line in output.splitlines() if line.strip())
+    dips = (float(values["air_mode_hz"]), float(values["mid_peak_hz"]))
+    if not all(math.isfinite(hz) and hz >= 0 for hz in dips):
+        raise ValueError(f"{renderer}: invalid capture dips {dips}")
+    return dips
 
 
 def balanced_sections(sections: list, adjustments: dict[str, float]) -> list:
@@ -539,6 +570,7 @@ def collect(bank: Path | None, open_dir: Path, guitarset: Path,
 
 def run(bank: Path | None, open_dir: Path, guitarset: Path, *,
         balance_header: Path | None = BALANCE_HEADER,
+        dips: tuple[float, float] | None = None,
         observation: str = DEFAULT_OBSERVATION,
         guitarset_mono: Path | None = None) -> dict:
     scorer._check_observation(observation)
@@ -546,8 +578,12 @@ def run(bank: Path | None, open_dir: Path, guitarset: Path, *,
     # Production renders include this contour. None is an explicit fixture
     # option for synthetic renders made without the production refinement.
     adjustments = read_balance(balance_header) if balance_header is not None else None
+    if adjustments is not None and dips is None:
+        raise ValueError("the renders carry the construction's capture dips: "
+                         "give their centres (capture_dips)")
     balanced = balanced_sections(current, adjustments) if adjustments is not None else current
-    authored_offset = band_voicing_db(balanced) - band_voicing_db(current)
+    refined = balanced + (dip_sections(adjustments, dips) if adjustments is not None else [])
+    authored_offset = band_voicing_db(refined) - band_voicing_db(current)
     sources, checks = collect(bank, open_dir, guitarset, guitarset_mono)
     differences: dict[str, tuple[np.ndarray, float]] = {}
     pairings = {}
@@ -573,6 +609,7 @@ def run(bank: Path | None, open_dir: Path, guitarset: Path, *,
             "header": str(balance_header) if balance_header is not None else None,
             "adjustments_db": adjustments,
             "balanced_sections_before": balanced,
+            "capture_dips_hz": list(dips) if dips is not None else None,
             "band_offset_db": authored_offset.tolist(),
             "policy": "Fit the generated recording base; retain the authored runtime refinement.",
         },
@@ -828,18 +865,30 @@ def self_test() -> None:
                 "inline constexpr float originalBassShelfAdjustmentDb = -2.0f;\n"
                 "inline constexpr float originalAirPeakAdjustmentDb = -1.5f;\n"
                 "inline constexpr float originalMidContourLimitDb = 0.5f;\n"
-                "inline constexpr float originalCaptureLevelAdjustmentDb = 0.75f;\n")
+                "inline constexpr float originalCaptureLevelAdjustmentDb = 0.75f;\n"
+                "inline constexpr float originalAirModeDipDb = -2.5f;\n"
+                "inline constexpr float originalAirModeDipQ = 2.5f;\n"
+                "inline constexpr float originalMidPeakDipDb = -9.0f;\n"
+                "inline constexpr float originalMidPeakDipQ = 8.0f;\n")
             adjustments = read_balance(balance_header)
             assert adjustments == {"originalBassShelfAdjustmentDb": -2.0,
                                    "originalAirPeakAdjustmentDb": -1.5,
                                    "originalCaptureLevelAdjustmentDb": 0.75,
-                                   "originalMidContourLimitDb": 0.5}
+                                   "originalMidContourLimitDb": 0.5,
+                                   "originalAirModeDipDb": -2.5,
+                                   "originalAirModeDipQ": 2.5,
+                                   "originalMidPeakDipDb": -9.0,
+                                   "originalMidPeakDipQ": 8.0}
             # Build the fixture independently of balanced_sections/read_balance.
             # The literal adjustments are the ones written in this fixture's
             # header, so applying them to the wrong runtime section must fail.
+            # The renders also carry the construction's two dips, at the
+            # default Dreadnought Spruce's centres (94 and 460 Hz).
+            fixture_dips = (94.0, 460.0)
             rendered_sections = [(kind, f0, gain, q)
                                  for (kind, f0, q), gain in zip(
-                                     STRUCTURE, (-1.2, -0.3, -0.7, -0.5, 0.5, 0.5))]
+                                     STRUCTURE, (-1.2, -0.3, -0.7, -0.5, 0.5, 0.5))] + [
+                                 ("Peak", 94.0, -2.5, 2.5), ("Peak", 460.0, -9.0, 8.0)]
             rendered_gain = np.sqrt(10.0 ** (voicing_db(
                 rendered_sections, np.maximum(frequency, 1.0)) / 10.0))
             rendered_gain *= 10.0 ** (0.75 / 20.0)
@@ -849,9 +898,19 @@ def self_test() -> None:
                 rendered = np.fft.irfft(np.fft.rfft(raw) * rendered_gain, size)
                 np.stack([rendered, rendered], axis=1).astype("<f4").tofile(model_path)
             balanced_report = run(root / "bank", root / "open", root / "guitarset",
-                                  balance_header=balance_header)
+                                  balance_header=balance_header, dips=fixture_dips)
             cancelled_report = run(root / "bank", root / "open", root / "guitarset",
                                    balance_header=None)
+            # The fit before 2026-12-16 retained the balance but not the dips.
+            undipped_report = run(root / "bank", root / "open", root / "guitarset",
+                                  balance_header=balance_header, dips=(0.0, 0.0))
+            try:
+                run(root / "bank", root / "open", root / "guitarset",
+                    balance_header=balance_header)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("a refined fit without the dips' centres was accepted")
             # Missing metadata must fail closed; production may not guess the
             # offsets or silently treat a refined engine as an unrefined one.
             invalid_balance = root / "missing-balance-constant.h"
@@ -885,6 +944,9 @@ def self_test() -> None:
         f"authored-balance refit off by {balanced_error.max():.2f} dB")
     assert float(cancelled_error.max()) > 0.8, (
         "negative control did not expose cancellation of the authored balance")
+    undipped_error = np.abs(np.asarray(undipped_report["fitted_voicing_db"]) - expected)[kept]
+    assert float(undipped_error.max()) > 0.8, (
+        "negative control did not expose cancellation of the construction dips")
     assert balanced_report["authored_balance"]["adjustments_db"] == adjustments
     assert np.max(np.abs(balanced_report["authored_balance"]["band_offset_db"])) > 1.0
     # The engine's formula: a +6 dB peak reads +6 dB at its centre and a
@@ -895,7 +957,8 @@ def self_test() -> None:
     print(f"self-test passed: worst band {error.max():.2f} dB, "
           f"residual {report['residual_rms_db']:.3f} dB rms; "
           f"authored-balance refit {balanced_error.max():.2f} dB, "
-          f"old-math negative control {cancelled_error.max():.2f} dB; "
+          f"old-math negative control {cancelled_error.max():.2f} dB, "
+          f"without the dips {undipped_error.max():.2f} dB; "
           f"cancelling spaced pair: matched {pair_result['matched_error']:.2f} dB off, "
           f"L/R average boosts 1-1.6 kHz {pair_result['legacy_boost']:+.2f} dB, "
           f"retention {pair_result['retention_in_band']:+.1f} dB")
@@ -918,6 +981,9 @@ def _print_table(report: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--renderer", type=Path,
+                        help="the AcustraPerformanceRenderer built with the renders; "
+                             "it gives the capture dips' centres")
     parser.add_argument("--bank", type=Path)
     parser.add_argument("--open", type=Path, dest="open_dir")
     parser.add_argument("--guitarset", type=Path)
@@ -935,9 +1001,10 @@ def main() -> int:
     if arguments.self_test:
         self_test()
         return 0
-    if not (arguments.open_dir and arguments.guitarset):
-        parser.error("--open and --guitarset are required")
+    if not (arguments.renderer and arguments.open_dir and arguments.guitarset):
+        parser.error("--renderer, --open and --guitarset are required")
     report = run(arguments.bank, arguments.open_dir, arguments.guitarset,
+                 dips=capture_dips(arguments.renderer),
                  observation=arguments.observation, guitarset_mono=arguments.guitarset_mono)
     print(f"observation: {arguments.observation} (version {OBSERVATIONS[arguments.observation]})")
     _print_table(report)

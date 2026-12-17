@@ -585,6 +585,16 @@ public:
     // (PiezoDesign item 2). Read by Tools/CalibratePiezo.py through
     // AcustraPerformanceRenderer --piezo-unit.
     [[nodiscard]] double getPiezoNewtonsPerUnit() const noexcept;
+    // The prepared construction's capture dips (MicrophoneBalanceData.h):
+    // the air-mode and mid-band centres, 0 where it takes none. Read by
+    // Tools/FitCaptureVoicing.py through AcustraPerformanceRenderer
+    // --capture-dips, so a refit keeps the dips instead of filling them in.
+    struct CaptureDips
+    {
+        float airModeHz { 0.0f };
+        float midPeakHz { 0.0f };
+    };
+    [[nodiscard]] CaptureDips getCaptureDips() const noexcept;
     // Transverse-junction zero-state port-power observers retain the work
     // that enters at note-on. They exclude the one-way axial radiation
     // source; neither getter is a complete instrument energy ledger.

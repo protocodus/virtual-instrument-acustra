@@ -90,13 +90,14 @@ INITIAL = np.asarray((
 # The shipping vector, mirroring fittedPhysicalCalibration in
 # Source/DSP/FittedPhysicalData.h, for --start shipping: a stage that fits a
 # new mechanism around the calibration that ships rather than around the
-# neutral baseline.
+# neutral baseline. BenchmarkOpenCorpora renders with it by default, and
+# Acustra.CalibrationVector holds it to the header.
 SHIPPING = np.asarray((
     1.0, 1.0, 0.754677154, 0.0, 0.749355465, 1.53,
     0.52, 0.4883279315, 2.2130696796, 1.8, 1.10625, -0.0706290118,
     4.0, 0.00773577847, -0.0597851562, 2.28586032, 0.011, 2187.76023,
-    0.00325, 0.58203125, 0.85859375, 0.0001162109375, 0.000225, 0.002334375,
-    0.002334375,
+    0.00325, 0.9, 0.85859375, 0.00006, 0.000225, 0.002334375,
+    0.0175,
 ))
 # Values selected by listening remain fixed during every fitting stage.
 BY_EAR = (

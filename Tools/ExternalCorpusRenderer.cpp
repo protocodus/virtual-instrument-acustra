@@ -180,6 +180,29 @@ PhysicalCalibration makeCalibration(const CalibrationValues& values)
     return calibration;
 }
 
+// makeCalibration's inverse on the shipping calibration, which --shipping
+// prints so Acustra.CalibrationVector can hold the tools' copy
+// (OptimizePhysicalModel.SHIPPING) to it.
+CalibrationValues shippingValues()
+{
+    const PhysicalCalibration& calibration = fittedPhysicalCalibration;
+    const MaterialCalibration& steel = calibration.steel;
+    return {{
+        calibration.bodyFrequencyScale, calibration.bodyQScale,
+        calibration.bridgeMobilityScale, calibration.residueTiltDbPerOctave,
+        steel.stiffnessScale, steel.fundamentalT60Scale, steel.frequencyLossScale,
+        steel.apertureScale, steel.transientScale, steel.pluckDistanceScale,
+        steel.velocityBrightnessDepth, calibration.apertureRegisterExponent,
+        calibration.lowBodyModeGain, calibration.steelDisplacementScaleMetres,
+        calibration.steelFretT60Slope, calibration.highLossCutoffScale,
+        calibration.bridgeConductanceFloor, calibration.bridgeConductanceCornerHz,
+        calibration.bridgeTailLengthMetres, calibration.pickReleaseVelocityShare,
+        calibration.pickReleaseVelocityExponent, calibration.pickEdgeRadiusMetres,
+        calibration.steelWoundFrictionLoss, calibration.steelPlainBendingLoss,
+        calibration.steelWoundBendingLoss,
+    }};
+}
+
 // PhysicalFitRenderer's renderModel with the picking tool taken from the job
 // row; everything else is the same statement for statement.
 std::vector<float> renderModel(acustra::PickingTechnique picking,
@@ -414,6 +437,7 @@ void printUsage()
         "STEEL_WOUND_FRICTION_LOSS STEEL_PLAIN_BENDING_LOSS "
         "STEEL_WOUND_BENDING_LOSS\n"
         "Give all 25 calibration values (OptimizePhysicalModel.NAMES).\n"
+        "--shipping alone prints the shipping values, one a line.\n"
         "JOBFILE lines: KEY finger|pick|thumb MIDI VELOCITY (steel strings); "
         "writes OUTDIR/model-KEY.f32 (48 kHz stereo float32, 4.2 s)\n");
 }
@@ -425,6 +449,12 @@ int main(int argc, char** argv)
         && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h"))
     {
         printUsage();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--shipping")
+    {
+        for (const float value : shippingValues())
+            std::printf("%.9g\n", static_cast<double>(value));
         return 0;
     }
 

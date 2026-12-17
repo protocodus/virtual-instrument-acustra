@@ -11447,6 +11447,11 @@ double AcustraEngine::getPiezoNewtonsPerUnit() const noexcept
     return piezoNewtonsPerUnit_;
 }
 
+AcustraEngine::CaptureDips AcustraEngine::getCaptureDips() const noexcept
+{
+    return { bodyBank_.captureFilter.airModeHz, bodyBank_.captureFilter.midPeakHz };
+}
+
 AcustraEngine::PiezoProbe AcustraEngine::getLastPiezoProbe() const noexcept
 {
     const auto probe = piezoPreamp_.GetProbe();

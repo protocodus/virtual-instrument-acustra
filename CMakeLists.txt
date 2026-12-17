@@ -28,7 +28,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # JUCE's macOS AU and Standalone wrappers compile C/Objective-C translation
 # units, so non-Xcode generators require both languages here.
-project(Acustra VERSION 1.9.78 LANGUAGES C CXX)
+project(Acustra VERSION 1.9.80 LANGUAGES C CXX)
 include(cmake/Distribution.cmake)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -773,7 +773,8 @@ if(BUILD_TESTING)
                                  "${CMAKE_CURRENT_SOURCE_DIR}/Tools/FitPhysicalModel.py"
                                  --self-test)
                 set_tests_properties(Acustra.PhysicalScorer PROPERTIES TIMEOUT 180)
-                # The calibration vector's size, as documented and accepted.
+                # The calibration vector's size, as documented and accepted, and
+                # the tools' copy of its shipping values.
                 add_test(NAME Acustra.CalibrationVector
                          COMMAND "${Python3_EXECUTABLE}"
                                  "${CMAKE_CURRENT_SOURCE_DIR}/Tests/CalibrationVectorTests.py"

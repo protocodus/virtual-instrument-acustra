@@ -39,6 +39,22 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.80 — 2026-12-16 — A brighter Pick
+
+- The plectrum lets go of the string more sharply, the owner's choice from
+  three settings. Picked notes carry about 2 dB more at 4–8 kHz and up to
+  0.7 dB less bass, and soft strokes still sound darker than hard ones.
+  Against a real picked flat-top, the Pick's balance per octave now sits
+  2.4 dB rms from the recording instead of 3.6. The Pick constructions are
+  levelled again; Finger and Thumb are unchanged.
+
+### 1.9.79 — 2026-12-16 — Pick constructions back at the shared loudness
+
+- 1.9.78's gentler microphone contour left every Pick construction
+  1.3–1.8 LU under the loudness the other constructions are levelled to.
+  Every construction is levelled again; the default construction and the
+  pickup keep their levels, and the sound is otherwise unchanged.
+
 ### 1.9.78 — 2026-12-13 — Softer octave emphasis through the microphones
 
 - Three overlapping corrections made high notes sound metallic, especially

@@ -21,6 +21,10 @@
 // calibration (the fitted one by default): newtons per engine force unit and
 // the displacement unit in metres it comes from (PiezoDesign item 2), for
 // Tools/CalibratePiezo.py.
+// AcustraPerformanceRenderer --capture-dips renders nothing and prints the
+// centres of the default construction's capture dips at 48 kHz, the
+// construction the capture fit's sources are rendered with, for
+// Tools/FitCaptureVoicing.py.
 #include "DSP/AcustraEngine.h"
 #include "CalibrationFile.h"
 
@@ -33,6 +37,7 @@
 #include <fstream>
 #include <iostream>
 #include <locale>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -72,6 +77,18 @@ int main(int argc, char** argv)
             std::cerr << error.what() << "\n";
             return 1;
         }
+    }
+    if (argc == 2 && std::string(argv[1]) == "--capture-dips")
+    {
+        auto engine = std::make_unique<acustra::AcustraEngine>();
+        engine->setParameters(acustra::EngineParameters {});
+        engine->prepare(48000.0, 64);
+        const auto dips = engine->getCaptureDips();
+        std::cout.imbue(std::locale::classic());
+        std::cout.precision(9);
+        std::cout << "air_mode_hz " << dips.airModeHz << "\n"
+                  << "mid_peak_hz " << dips.midPeakHz << "\n";
+        return 0;
     }
     if (argc < 3)
     {
