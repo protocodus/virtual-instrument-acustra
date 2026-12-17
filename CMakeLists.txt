@@ -91,12 +91,17 @@ if(NOT MSVC)
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         # -Wshadow on top of the Rack Extension's flags: a local that hides
         # a namespace constant or an outer variable is how a formula quietly
-        # reads the wrong value.
+        # reads the wrong value. -fno-builtin -fno-exceptions -fno-rtti match
+        # the freestanding Rack DSP build.
         target_compile_options(AcustraDSPCxx17 PRIVATE
-            -Wall -Wextra -Wshadow -Werror)
+            -Wall -Wextra -Wshadow -Werror -fno-builtin -fno-exceptions -fno-rtti)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(AcustraDSPCxx17 PRIVATE
+                -fnew-alignment=8 -fno-aligned-allocation -Wover-aligned)
+        endif()
     endif()
 endif()
 

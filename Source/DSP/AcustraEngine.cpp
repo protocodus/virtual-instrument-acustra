@@ -18,7 +18,6 @@
 #endif
 
 #include "ProtocodusDSP/Control/Smoother.h"
-#include "ProtocodusDSP/Filters/Biquad.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Filters/Repluck.h"
 #include "ProtocodusDSP/Filters/SecondOrderAllpass.h"
