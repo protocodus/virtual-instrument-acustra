@@ -10301,7 +10301,6 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::renderStringAxialForce(Voice& voice, 
     if (!driven && !axial.ringing)
     {
         axial.lastTensionNewtons = 0.0f;
-        axial.shimmerDcState = 0.0f;
         axial.modForceDcState = 0.0f;
         return 0.0f;
     }
@@ -11368,7 +11367,6 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         }
 
         const float newtonScale = static_cast<float>(piezoNewtonsPerUnit_);
-        const float invNewtonScale = newtonScale > 0.0f ? (1.0f / newtonScale) : 0.0f;
         for (int string = 0; string < stringCount; ++string)
         {
             const float arm = saddleLeverArm(string);
@@ -11388,35 +11386,30 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 && performanceRealism_.stringAxialForce
                 && (voice.played || voice.stringAxialForce.ringing))
             {
-                // Mechanism F: Axial-tension-modulated normal bridge force
-                // ((T_0 + dT_axial) * dy/dx) + Kirchhoff-Carrier 2nd-harmonic
-                // saddle break-angle shimmer [derived] (Bank & Sujbert 2005;
-                // Woodhouse 2004; Kemp 2023):
-                // Local dynamic tension modulation scales with finite-string
-                // axial stiffness EA * (dy/dx)^2:
-                //   dT_local = 0.125 * E * A * ((F_n^2 + F_p^2) / T_0^2),
-                // and both local tension and nonlinear bridge modulation pass
-                // through the 16 Hz (releaseStepPole_) DC blocker for zero DC.
+                // Mechanism F: the transverse saddle force is the tension
+                // times the string's slope there, (T_0 + dT) * dy/dx, so the
+                // stroke's tension rise modulates it (Bank & Sujbert 2005;
+                // Woodhouse 2004). dT is the string's one tension, the
+                // stretch integrated over its whole length by the axial
+                // observer (stringAxialForce, Kirchhoff-Carrier): below the
+                // longitudinal resonances the tension equalises along the
+                // string, so there is no separate local tension at the saddle.
+                // 1.9.81 to 1.9.83 added one, 0.125 EA (F/T_0)^2 from the
+                // saddle's own slope, and projected it through the break angle
+                // as well. The axial observer already sends dT through the
+                // break angle (designStringAxialForce, forceScale), so that
+                // path was counted twice, and the saddle slope (h/a for a
+                // stroke a from the bridge) stands far above the string's mean
+                // slope for a stroke near the bridge: at 1.9.83's 60 mm Pick
+                // the coupling carried -7.3 dB of a hard E2's energy. The
+                // result passes the 16 Hz (releaseStepPole_) DC blocker.
                 const float staticTension = voice.tensionNewtons > 0.0f
                     ? voice.tensionNewtons : fallbackVoiceTension(voice);
                 if (staticTension > 1.0f && newtonScale > 0.0f)
                 {
-                    const float fnN = saddleNormalForce * newtonScale;
-                    const float fpN = saddleParallelForce * newtonScale;
-                    const float invT0 = 1.0f / staticTension;
-                    const float slopeSquared = (fnN * fnN + fpN * fpN) * (invT0 * invT0);
-                    const float axialStiffness = std::max(stringAxialRigidity(string), staticTension);
-                    const float localTensionN = 0.125f * axialStiffness * slopeSquared;
-                    auto& dcState = voice.stringAxialForce.shimmerDcState;
-                    const float acLocalTensionN = localTensionN - dcState;
-                    dcState = releaseStepPole_ * dcState + (1.0f - releaseStepPole_) * localTensionN;
-                    if (math::Abs(dcState) < 1.0e-20f && localTensionN == 0.0f)
-                        dcState = 0.0f;
-                    const float totalDeltaTensionN = voice.stringAxialForce.lastTensionNewtons
-                        + acLocalTensionN;
-                    const float modFraction = clamp(totalDeltaTensionN * invT0, -0.5f, 0.5f);
-                    const float breakShimmerForce = -breakAngleProjection * acLocalTensionN * invNewtonScale;
-                    const float rawModForce = breakShimmerForce + modFraction * saddleNormalForce;
+                    const float modFraction = clamp(
+                        voice.stringAxialForce.lastTensionNewtons / staticTension, -0.5f, 0.5f);
+                    const float rawModForce = modFraction * saddleNormalForce;
                     auto& modDc = voice.stringAxialForce.modForceDcState;
                     const float modForce = rawModForce - modDc;
                     modDc = releaseStepPole_ * modDc + (1.0f - releaseStepPole_) * rawModForce;

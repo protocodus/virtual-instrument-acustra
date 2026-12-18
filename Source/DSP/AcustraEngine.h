@@ -1137,7 +1137,6 @@ private:
             std::uint32_t scaleBits { 0 }, lossBits { 0 };
             float forceScale { 0.0f };
             float lastTensionNewtons { 0.0f };
-            float shimmerDcState { 0.0f };
             float modForceDcState { 0.0f };
             bool ringing { false };
             int quietSamples { 0 };

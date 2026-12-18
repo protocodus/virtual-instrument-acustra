@@ -268,15 +268,18 @@ void testMechanismC_And_F_EngineBehaviorAndPassivity()
         };
         const double relPp = relativeShimmerAt(0.20f);
         const double relFf = relativeShimmerAt(0.95f);
-        // The upper bound was set for the Pick at 141 mm (-15.4 dB there).
-        // The release displacement h is held at the stroke's own point, so
-        // the stroke's tension rise, EA h^2 (1/a + 1/(L - a)) / (2L), grows
-        // by (1/60 + 1/590) / (1/141 + 1/509) = 2.03 at 1.9.83's 60 mm and
-        // the shimmer's energy by its square, +6.15 dB: the bound moves with
-        // the geometry to -3.85 dB (measured -7.3 dB). The pp floor and the
-        // +6 dB nonlinear-growth requirement are unchanged.
-        constexpr double pickShimmerCeilingDb = -10.0 + 6.15;
-        expect(relFf > relPp + 6.0 && relFf > -28.0 && relFf < pickShimmerCeilingDb,
+        // 1.9.84: mechanism F modulates the saddle force by the string's
+        // one tension rise dT (the axial observer's, Kirchhoff-Carrier), so
+        // its share of the signal is about (dT_ac / T_0)^2. It grows with the
+        // stroke (pp at -121.5 dB, ff at -59.2 dB on this E2) and stays far
+        // below the note. The 1.9.81-1.9.83 bounds (-28 to -10 dB) were set on
+        // a doubled, local-slope tension (AcustraEngine.cpp, mechanism F) and
+        // no longer describe it. Bounds: the coupling must act (above
+        // -90 dB at ff), grow nonlinearly (+6 dB over pp, unchanged) and stay
+        // under the old ceiling (-10 dB).
+        constexpr double shimmerFloorDb = -90.0;
+        constexpr double pickShimmerCeilingDb = -10.0;
+        expect(relFf > relPp + 6.0 && relFf > shimmerFloorDb && relFf < pickShimmerCeilingDb,
                "Mechanism F nonlinear shimmer failed pp->ff scaling: pp="
                    + std::to_string(relPp) + " dB, ff=" + std::to_string(relFf) + " dB");
 

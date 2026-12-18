@@ -39,6 +39,16 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.84 — 2026-12-18 — No doubled string tension at the saddle
+
+- The string's tension rise now reaches the bridge once. 1.9.81 also added a
+  "local" saddle tension from the string's slope at the bridge and sent it
+  through the break angle a second time; with the Pick at 60 mm it carried
+  about a fifth of a hard low E's energy as shimmer, and the Pick played up to
+  3 dB hotter. Hard picked notes are cleaner; soft notes are unchanged.
+  Levels re-checked against -9 VU; Jumbo Steel Pick and Palm Muted Steel Pick
+  presets re-trimmed.
+
 ### 1.9.83 — 2026-12-18 — The Pick strikes near the bridge again
 
 - The Pick strikes 60 mm from the saddle, as released 1.3.3 did, instead of

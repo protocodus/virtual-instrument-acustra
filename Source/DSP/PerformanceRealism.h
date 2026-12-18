@@ -144,8 +144,9 @@ struct PerformanceRealism
     // Mechanism E: Reciprocal orthogonal 2x2 polarization basis rotation at the
     // crowned saddle (PolarizationRotation.h).
     bool saddlePolarizationRotation { true };
-    // Mechanism F: Axial-tension-modulated normal transverse bridge force
-    // coupling ((T_0 + dT_axial) * dy/dx) for strong-pluck harmonic shimmer.
+    // Mechanism F: the string's tension rise modulates its transverse saddle
+    // force, (T_0 + dT) * dy/dx, with dT the axial observer's whole-string
+    // tension (no separate local tension since 1.9.84).
     bool axialBridgeForceCoupling { true };
 };
 
