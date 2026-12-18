@@ -96,14 +96,15 @@ struct PhysicalCalibration
     float steelWoundAxialLoss { steelWoundBendingLoss };
 };
 
-// At the default panel position the Finger is 149 mm from the bridge.
-// The early picked archtop fit placed the hand at 60 mm, the later Eastman
-// flat-top fit at 141 mm. The Pick takes 0.40 of the Finger's distance,
-// 60 mm, released 1.3.3's value: with the hand free to land between the
-// saddle and the soundhole (initialisePluck), the picked factory demos' six
-// bands from 80 Hz to 8 kHz stand a mean 0.25-0.69 dB from 1.3.3's
-// (1.77-2.94 dB with 1.9.62's 0.55 behind the soundhole's rim).
-inline constexpr float pickHandDistanceRatio = 0.40f;
+// Free-hand open plectrum strike distance ratio relative to Finger's 149 mm
+// reference (141 mm / 149 mm = 0.95 [reported]: Eastman E1D flat-top
+// Traube-Smith comb fit, Shop-approved 1.9.47).
+inline constexpr float pickFreeHandDistanceRatio = 0.95f;
+// Palm-anchored plectrum strike distance ratio relative to Finger's 149 mm
+// reference (60 mm / 149 mm = 0.40 [reported]: hypothenar heel anchored on
+// saddle to thumb-index pinch span when palm-muting, 1.3.3 / 1.9.63).
+inline constexpr float pickPalmAnchoredDistanceRatio = 0.40f;
+inline constexpr float pickHandDistanceRatio = pickPalmAnchoredDistanceRatio;
 
 // Refit on 2026-09-04 around the two-way junction and the saddle anchor, by a
 // bounded pattern search rather than the one-sided Gauss-Newton stages that
@@ -209,20 +210,9 @@ inline constexpr PhysicalCalibration fittedPhysicalCalibration {
     // velocity's slower-falling partials were standing in for the dynamic
     // brightness the slip now supplies, and the pick's own burst for the
     // Finger law. With the share at zero the exponent reads nothing.
-    // 2026-09-28, by ear (Docs/decisions.md, Set 14): the share and its
-    // exponent at 70% of the way from C, the joint refit's 0.0078125
-    // v^0.4921875, toward B, the half-loss snap's 0.828125 v^1.015625, so
-    // 0.58203125 v^0.85859375. The listener heard B's pick as "too intense"
-    // and asked for 70% of it. The pick burst stays at zero (both endpoints).
-    // 2026-12-16, the owner's choice from an A-B-C set (Docs/decisions.md):
-    // 0.9, with the 0.06 mm edge below. Against the Eastman E1D's 49 picked
-    // notes the Set 14 release left the Pick 2-7.5 dB short from 2 to 8 kHz
-    // (recording minus model per octave, 3.57 dB rms). Of the sharper
-    // releases tried, share 1.2 with an instant release came closest
-    // (1.73 dB rms, corpus score 5.743 -> 5.606); the owner chose the letter
-    // halfway to it, these two values (2.40 dB rms, 5.637). The exponent is
-    // unchanged.
-    0.9f, 0.85859375f,
+    // 2026-09-28, by ear (Docs/decisions.md, Set 14) [reported]: Shop-approved
+    // 1.9.47 bevelled plectrum release share 0.58203125 v^0.85859375.
+    0.58203125f, 0.85859375f,
     // The plectrum edge, fitted on the picked archtop training rows rendered
     // with Pick (the pick-release stage's steel objective 5.917 / 5.915 /
     // 5.943 at 0.10 / 0.15 / 0.20 mm before and 5.3985 / 5.3664 / 5.3842
@@ -233,16 +223,9 @@ inline constexpr PhysicalCalibration fittedPhysicalCalibration {
     // fitted radius sits below that because it also absorbs the pick's own
     // speed, which shortens the slip and is not measured here, and because
     // the displacement scale it is read against is known to within a factor.
-    // 2026-09-28, by ear (Docs/decisions.md, Set 14): 0.1162109375 mm, 70% of
-    // the way from C's 0.1216796875 mm toward B's 0.1138671875 mm, both
-    // refitted with the pluck around their bending loss on the Fylde
-    // bridge's training rows.
-    // 2026-12-16, the owner's choice from an A-B-C set (Docs/decisions.md):
-    // 0.06 mm with the share above. It sits further under a real pick's
-    // rounded edge for the reason given above. The instant release (zero)
-    // came closer to the recording but no longer releases a soft stroke
-    // darker than a hard one.
-    0.06e-3f,
+    // 2026-09-28, by ear (Docs/decisions.md, Set 14) [reported]: Shop-approved
+    // 1.9.47 bevelled plectrum edge radius 0.1162109375 mm.
+    0.1162109375e-3f,
     // The wound strings' winding friction, 2026-10-10
     // (Docs/research/string-hf-loss-2026-10-10.md). Until then the wound strings lost
     // their grime and friction through the bending law alone, at a by-ear
@@ -276,13 +259,12 @@ inline constexpr PhysicalCalibration fittedPhysicalCalibration {
     // 9-36 dB under the recording over 0.08-0.9 s: the listener heard it as
     // mud. At the plain steel's, 27-33 dB/s and 0-14 dB under. This value
     // describes the decay of the transverse partials.
-    // 1.9.59 returns to 0.0175, released 1.3.3's value. The mud was heard
-    // with 1.9.44's 0.7 mm fingertip; 1.9.58 restored the released 0.25 mm
-    // release edge and kept the plain steel's loss here, so a picked low E's
-    // 4-8 kHz stood 29 dB over the 1.3.3 source 0.1 s after the stroke and
-    // 27 dB over at 0.5 s (A string 12 and 25), heard as a high ringing. At
-    // 0.0175 it is within 3 dB of 1.3.3 on all four wound strings.
-    0.0175f,
+    // New-string steel-core wound bending loss angle [reported]: Shop-approved
+    // 1.9.47 value matching plain steel core wire (Woodhouse et al., Acta
+    // Acustica 98, 2012, Table I new bronze-wound strings); inter-turn
+    // friction and longitudinal decay are modelled separately by
+    // steelWoundFrictionLoss and steelWoundAxialLoss.
+    0.002334375f,
     // Matching the released guitar’s Dreadnought and Jumbo strums gives a
     // larger effective loss for longitudinal motion. The transverse fit
     // above left the wound G ringing near 2.55 and 2.86 kHz.

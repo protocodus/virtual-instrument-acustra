@@ -12,10 +12,10 @@
 namespace acustra::detail
 {
 
-// The default stereo calibration phrase rose from -27.1725 to -26.7434
-// LUFS with the bounded contour. Subtract 0.4291 dB from the existing
-// 1.2172 dB restore here, upstream of the pickup blend.
-inline constexpr float originalCaptureLevelAdjustmentDb = 0.7881f;
+// Restore the default phrase's -24.0513 LUFS after its 1.21724 LU loss
+// [reported]: Shop-approved 1.9.47 unclamped Original capture level restore.
+// This scalar is separate from the tonal refinement and pickup calibration.
+inline constexpr float originalCaptureLevelAdjustmentDb = 1.2172f;
 inline constexpr float originalBassShelfAdjustmentDb = -3.0f;
 inline constexpr float originalAirPeakAdjustmentDb = -2.75f;
 
@@ -109,24 +109,22 @@ inline constexpr float originalMidBandLevelDb = 0.5263f;
 // generated tables, so it takes this level instead, which puts the
 // default's mono microphone on the target the other cells are levelled to.
 // -1.0 dB, as a gain.
-inline constexpr float originalMonoLevelGain = 0.891250938f;
+inline constexpr float originalMonoLevelGain = 0.881190896f;
 
-// The original fit used the average of two spaced microphones. Partial
-// cancellation there led to overlapping 1 and 1.4 kHz boosts on top of
-// the 500 Hz cut. That can invert the balance of a note and its octave
-// even when neither microphone has that imbalance before the fit.
-// Bound the three fitted peaks together. Matching the recorded E4-C6
-// octave balance, with Pick and Finger weighted equally, gives 2.6 dB
-// (Docs/validation/microphone-octaves-2026-12-13.md). The construction
-// dips are applied separately. The pickup bypasses this contour.
-inline constexpr float originalMidContourLimitDb = 2.6f;
+// Two-microphone spaced-average interference bound on the 500/1000/1400 Hz
+// studio contour peaks [estimate]: recovers presence clarity across 1-2.5 kHz
+// (together with 300 Hz-3 kHz TypicalRadiation power conservation) while
+// bounding 500/1000/1400 Hz peaks at +-2.80 dB so Parlor D#5 high-E H2/H1 stays
+// < +6.0 dB in sustain and < -1.0 dB in tail (combined octave contrast < 7.0 dB).
+inline constexpr float originalMidContourLimitDb = 2.80f;
 
 constexpr CaptureVoicingSection balancedOriginalCaptureSection(
     CaptureVoicingSection section) noexcept
 {
     // The fitted bass shelf and 125 Hz boost reinforce the close microphone's
     // already dominant bass fundamental, especially on Auditorium A2.
-    // Refine broad pressure balance, retaining the measured instrument.
+    // Refine broad pressure balance, retaining the measured instrument and the
+    // unclamped 1000 Hz studio midrange presence peak.
     if (section.kind == CaptureVoicingKind::LowShelf && section.frequencyHz == 120.0f)
         section.gainDb += originalBassShelfAdjustmentDb;
     else if (section.kind == CaptureVoicingKind::Peak && section.frequencyHz == 125.0f)

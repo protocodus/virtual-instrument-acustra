@@ -171,7 +171,7 @@ constexpr float radiationReferenceGain = 18.0f;
 // reference rises by that much and a session keeps the loudness it had.
 // Each construction and Picking is levelled on top of it
 // (outputReferenceFor, ConstructionLoudnessData.h).
-constexpr float stringsReference = 1.8637f;
+constexpr float stringsReference = 2.97615814f;
 // The share of a pluck's energy released normal to the soundboard at a Touch,
 // sin^2 of the release angle from the top, with a pluck's own turn of that
 // angle in radians; initialisePluck says where both come from.
@@ -2860,6 +2860,7 @@ void AcustraEngine::prepare(double sampleRate, int)
         / (0.020f * static_cast<float>(sampleRate_));
     room_.Prepare(sampleRate_, performanceRealism_.directionalRoom,
                   performanceRealism_.roomRateConversion);
+    updateSaddleRotations();
     prepareBodyConfigurations();
     prepared_ = true;
     restartRandomDraws();
@@ -3185,8 +3186,10 @@ void AcustraEngine::setPerformanceRealism(
     // Both reshape the body's modes, which prepare builds once.
     const bool bodyChanged = options.playerBodyLoading
             != performanceRealism_.playerBodyLoading
-        || options.typicalRadiation != performanceRealism_.typicalRadiation;
+        || options.typicalRadiation != performanceRealism_.typicalRadiation
+        || options.radiationPowerConservation != performanceRealism_.radiationPowerConservation;
     performanceRealism_ = options;
+    updateSaddleRotations();
     if (bodyChanged)
         bodyConfigurationsReady_ = false;
     bridgeMobilityReady_ = false;
@@ -3722,16 +3725,76 @@ void AcustraEngine::buildBodyConfiguration(BodyConfiguration& configuration,
     constexpr detail::RadiationScale asMeasured { 0.0f, 1.0f, 1.0f, 1.0f };
     constexpr int ownCount = static_cast<int>(std::min(
         bank.size(), static_cast<std::size_t>(bodyModeCount)));
+    detail::RadiationScale pushPowerRestore { 0.0f, 1.0f, 1.0f, 1.0f };
+    detail::RadiationScale rockPowerRestore { 0.0f, 1.0f, 1.0f, 1.0f };
+    if (performanceRealism_.typicalRadiation && performanceRealism_.radiationPowerConservation)
+    {
+        // Conserve continuous-time Parseval broadband radiation energy across
+        // 300 Hz-3 kHz [derived] so clamping g21's outlier resonances to the
+        // flamenca median does not drain -2 to -3 dB of midrange efficiency.
+        std::array<double, 3> rawPush {}, typPush {}, rawRock {}, typRock {};
+        for (int index = 0; index < ownCount; ++index)
+        {
+            const auto& m = bank[static_cast<std::size_t>(index)];
+            if (!(m.frequency >= 300.0f && m.frequency < 3000.0f) || !(m.q > 0.0f))
+                continue;
+            const double weight = static_cast<double>(m.q) / static_cast<double>(m.frequency);
+            const auto& ps = detail::measuredSteelPushingScales[static_cast<std::size_t>(index)];
+            const auto& rs = detail::measuredSteelRockingScales[static_cast<std::size_t>(index)];
+            const std::array<double, 3> pMag2 {
+                static_cast<double>(m.leftReal) * m.leftReal + static_cast<double>(m.leftImaginary) * m.leftImaginary,
+                static_cast<double>(m.rightReal) * m.rightReal + static_cast<double>(m.rightImaginary) * m.rightImaginary,
+                static_cast<double>(m.upperReal) * m.upperReal + static_cast<double>(m.upperImaginary) * m.upperImaginary
+            };
+            const std::array<double, 3> rMag2 {
+                static_cast<double>(m.leftMomentReal) * m.leftMomentReal + static_cast<double>(m.leftMomentImaginary) * m.leftMomentImaginary,
+                static_cast<double>(m.rightMomentReal) * m.rightMomentReal + static_cast<double>(m.rightMomentImaginary) * m.rightMomentImaginary,
+                static_cast<double>(m.upperMomentReal) * m.upperMomentReal + static_cast<double>(m.upperMomentImaginary) * m.upperMomentImaginary
+            };
+            const std::array<double, 3> pScale { ps.treble, ps.bass, ps.upper };
+            const std::array<double, 3> rScale { rs.treble, rs.bass, rs.upper };
+            for (std::size_t mic = 0; mic < 3; ++mic)
+            {
+                rawPush[mic] += pMag2[mic] * weight;
+                typPush[mic] += (pScale[mic] * pScale[mic]) * pMag2[mic] * weight;
+                rawRock[mic] += rMag2[mic] * weight;
+                typRock[mic] += (rScale[mic] * rScale[mic]) * rMag2[mic] * weight;
+            }
+        }
+        const auto gainOf = [](double raw, double typ) noexcept -> float
+        {
+            return (raw > 0.0 && typ > 0.0) ? static_cast<float>(math::Sqrt(raw / typ)) : 1.0f;
+        };
+        pushPowerRestore = { 0.0f, gainOf(rawPush[0], typPush[0]),
+                             gainOf(rawPush[1], typPush[1]), gainOf(rawPush[2], typPush[2]) };
+        rockPowerRestore = { 0.0f, gainOf(rawRock[0], typRock[0]),
+                             gainOf(rawRock[1], typRock[1]), gainOf(rawRock[2], typRock[2]) };
+    }
     for (int index = 0; index < ownCount; ++index)
     {
         const auto typical = performanceRealism_.typicalRadiation;
-        place(bank[static_cast<std::size_t>(index)], index, shapeMorph,
-              steelBlendG21Share(bank[static_cast<std::size_t>(index)].frequency),
+        const auto& modeSpec = bank[static_cast<std::size_t>(index)];
+        detail::RadiationScale pushScale = typical
+            ? detail::measuredSteelPushingScales[static_cast<std::size_t>(index)]
+            : asMeasured;
+        detail::RadiationScale rockScale = typical
+            ? detail::measuredSteelRockingScales[static_cast<std::size_t>(index)]
+            : asMeasured;
+        if (typical && performanceRealism_.radiationPowerConservation
+            && modeSpec.frequency >= 300.0f && modeSpec.frequency < 3000.0f)
+        {
+            pushScale.treble *= pushPowerRestore.treble;
+            pushScale.bass *= pushPowerRestore.bass;
+            pushScale.upper *= pushPowerRestore.upper;
+            rockScale.treble *= rockPowerRestore.treble;
+            rockScale.bass *= rockPowerRestore.bass;
+            rockScale.upper *= rockPowerRestore.upper;
+        }
+        place(modeSpec, index, shapeMorph,
+              steelBlendG21Share(modeSpec.frequency),
               index < 2 ? index : -1,
-              typical ? detail::measuredSteelPushingScales[static_cast<std::size_t>(index)]
-                      : asMeasured,
-              typical ? detail::measuredSteelRockingScales[static_cast<std::size_t>(index)]
-                      : asMeasured);
+              pushScale,
+              rockScale);
     }
     if (steelBlendJointShare > 0.0f)
     {
@@ -4009,6 +4072,21 @@ float AcustraEngine::saddleHeightRatio() const noexcept
 {
     constexpr float impactHalfSpacing = 0.0232f;
     return 0.0081f / impactHalfSpacing;
+}
+
+void AcustraEngine::updateSaddleRotations() noexcept
+{
+    const float heightRatio = saddleHeightRatio();
+    const bool enabled = performanceRealism_.saddlePolarizationRotation && heightRatio != 0.0f;
+    for (int string = 0; string < stringCount; ++string)
+    {
+        const double slope = enabled
+            ? detail::saddlePolarizationSlope(heightRatio, breakAngleProjection,
+                                              saddleLeverArm(string))
+            : 0.0;
+        saddleRotations_[static_cast<std::size_t>(string)]
+            = detail::PolarizationRotation::fromSlope(slope);
+    }
 }
 
 namespace
@@ -4405,9 +4483,23 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
     // loss, the bending section is left out and its top partials keep the
     // friction's full angle.
     const float constantLoss = dislocationLoss + frictionLoss;
-    const float bendingFactor = wound
+    const float intrinsicBendingFactor = wound
         ? std::max(0.0f, physicalCalibration_.steelWoundBendingLoss * woundAgeing
                              - frictionLoss)
+        : physicalCalibration_.steelPlainBendingLoss;
+    // Physical viscoelastic hypothenar palm-heel flexural bending loss on wound
+    // strings under palmMute_: blends smoothly from open-string new-steel-core
+    // loss (0.002334375 [reported]: Woodhouse et al., Acta Acustica 98, 2012,
+    // Table I) to palm-anchored wound flexural loss (0.0175 [reported]: 1.3.3
+    // palm-muted reference). Intrinsic dispersion solves stay independent of hand
+    // posture while the closed-form bending section and loop delay track palmContact.
+    constexpr float palmAnchoredWoundBendingLoss = 0.0175f; // [reported]
+    const float palmContact = clamp(2.0f * palmMute_, 0.0f, 1.0f);
+    const float effectiveWoundBendingLoss = physicalCalibration_.steelWoundBendingLoss
+        + palmContact * (palmAnchoredWoundBendingLoss
+                         - physicalCalibration_.steelWoundBendingLoss);
+    const float bendingFactor = wound
+        ? std::max(0.0f, effectiveWoundBendingLoss * woundAgeing - frictionLoss)
         : physicalCalibration_.steelPlainBendingLoss;
     // Plain steel uses its modulus loss for both bending and extension.
     // On a wound string the effective longitudinal decay is calibrated
@@ -4417,6 +4509,11 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         : physicalCalibration_.steelPlainBendingLoss);
     // A dispersion design for these complete arguments, from the solves
     // already made when one matches exactly, otherwise solved and kept.
+    const auto intrinsicBendingSection = [&] (double fundamental, double rate)
+    {
+        return filters::DesignBendingLoss(static_cast<double>(intrinsicBendingFactor),
+            static_cast<double>(inharmonicity), fundamental, rate);
+    };
     const auto bendingSection = [&] (double fundamental, double rate)
     {
         return filters::DesignBendingLoss(static_cast<double>(bendingFactor),
@@ -4429,22 +4526,16 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
     };
     if (dispersionDesignChanged)
     {
-        const auto bending = bendingSection(
-            static_cast<double>(lossDesignFrequency), sampleRate_);
         const auto constant = constantSection(
             static_cast<double>(lossDesignFrequency), sampleRate_);
-        voice.bendingLossGain = static_cast<float>(bending.gain);
-        voice.bendingLossA1 = static_cast<float>(bending.a1);
-        voice.bendingLossA2 = static_cast<float>(bending.a2);
         voice.constantLossGain = static_cast<float>(constant.gain);
         voice.constantLossA1 = static_cast<float>(constant.a1);
         voice.constantLossA2 = static_cast<float>(constant.a2);
         voice.constantLossN1 = static_cast<float>(constant.n1);
         voice.constantLossN2 = static_cast<float>(constant.n2);
         const bool fitAtDesign = dispersionFitFrequency == lossDesignFrequency;
-        const auto fitBending = fitAtDesign ? bending
-            : bendingSection(static_cast<double>(dispersionFitFrequency),
-                             sampleRate_);
+        const auto fitBending = intrinsicBendingSection(
+            static_cast<double>(dispersionFitFrequency), sampleRate_);
         const auto fitConstant = fitAtDesign ? constant
             : constantSection(static_cast<double>(dispersionFitFrequency),
                               sampleRate_);
@@ -4469,9 +4560,17 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         voice.dispersionDesignFrequency = lossDesignFrequency;
         voice.dispersionDesignInharmonicity = inharmonicity;
         voice.dispersionDesignAge = age;
-        voice.bendingLossFactor = bendingFactor;
         voice.dispersionDesignFrequencyLossScale
             = physical.frequencyLossScale;
+    }
+    if (dispersionDesignChanged || voice.bendingLossFactor != bendingFactor)
+    {
+        const auto bending = bendingSection(
+            static_cast<double>(lossDesignFrequency), sampleRate_);
+        voice.bendingLossGain = static_cast<float>(bending.gain);
+        voice.bendingLossA1 = static_cast<float>(bending.a1);
+        voice.bendingLossA2 = static_cast<float>(bending.a2);
+        voice.bendingLossFactor = bendingFactor;
     }
     const float omega = twoPi * frequency * inverseSampleRate_;
     DispersionSections dispersion;
@@ -4523,9 +4622,8 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         const auto constantN1 = static_cast<float>(constant.n1);
         const auto constantN2 = static_cast<float>(constant.n2);
         const bool fitAtDesign = dispersionFitFrequency == lossDesignFrequency;
-        const auto fitBending = fitAtDesign ? bending
-            : bendingSection(static_cast<double>(dispersionFitFrequency),
-                             referenceRate);
+        const auto fitBending = intrinsicBendingSection(
+            static_cast<double>(dispersionFitFrequency), referenceRate);
         const auto fitConstant = fitAtDesign ? constant
             : constantSection(static_cast<double>(dispersionFitFrequency),
                               referenceRate);
@@ -5000,11 +5098,16 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
     // A player's hand stays at an approximately fixed physical distance from
     // the bridge.  Express that distance relative to each fretted string only
     // when constructing its initial condition.
-    // The plectrum sits bridgeward of the Finger and the Thumb sits toward
-    // the neck. Their locations set the harmonic nodes (Traube/Smith, DAFx00).
-    // Explicit MPE position takes precedence below.
+    // The plectrum sits bridgeward of the Finger when palm-anchored (0.40,
+    // 60 mm) and over the soundhole when free-hand open-picking (0.95, 141 mm),
+    // while the Thumb sits toward the neck (1.95). Their locations set the
+    // harmonic nodes (Traube/Smith, DAFx00). Explicit MPE position takes
+    // precedence below.
+    const float freeHand = clamp(1.0f - 2.0f * palmMute_, 0.0f, 1.0f);
+    const float pickDistanceRatio = pickPalmAnchoredDistanceRatio
+        + freeHand * (pickFreeHandDistanceRatio - pickPalmAnchoredDistanceRatio);
     const float pickingDistance = parameters_.picking == PickingTechnique::Pick
-        ? pickHandDistanceRatio : parameters_.picking == PickingTechnique::Thumb ? 1.95f : 1.0f;
+        ? pickDistanceRatio : parameters_.picking == PickingTechnique::Thumb ? 1.95f : 1.0f;
     const float distanceFromBridge = (0.045f
         + 0.135f * parameters_.pluckPosition) * physical.pluckDistanceScale
         * pickingDistance;
@@ -5194,6 +5297,11 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
     // The independent draw is linear-mean normalised: E[exp(a*U)] = sinh(a)/a;
     // blending it toward one preserves both that mean and its bounds.
     const float previousForceGain = voice.pluckForceGain;
+    const bool hadPreviousPluckOnVoice = voice.lastPluckMidiNote >= 0
+        && sampleClock_ >= voice.lastPluckSample;
+    const double elapsedSincePreviousPluck = hadPreviousPluckOnVoice
+        ? static_cast<double>(sampleClock_ - voice.lastPluckSample) / sampleRate_
+        : 0.0;
     voice.pluckForceGain = 1.0f;
     if (!voice.strumming)
     {
@@ -5714,9 +5822,17 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
             pickReleaseDisplacement_.data(), pickReleaseVelocity_.data() };
         const float engagement = fingerChord
             ? chordRepluckEngagement(voice, stringIndex, position, v, scaleLength) : 1.0f;
+        const double viscoelasticHold = performanceRealism_.viscoelasticRepluckContact
+                && hadPreviousPluckOnVoice
+            ? detail::repluckViscoelasticHold(pick, elapsedSincePreviousPluck, engagement)
+            : 0.0;
         for (int plane = 0; plane < 2; ++plane)
         {
             auto& previous = repluckOldLoops_[static_cast<std::size_t>(plane)];
+            if (viscoelasticHold > 0.0)
+                detail::conditionViscoelasticHold(previous.delay, previous.writeIndex,
+                    previous.currentDelay, position, viscoelasticHold,
+                    continuousSlipWave_, continuousSlipCorner_);
             conditionRepluckContact(previous, position, true, engagement);
             const auto work = repluckIncrementWork(
                 voice.loops[static_cast<std::size_t>(plane)], previous,
@@ -6131,6 +6247,30 @@ void AcustraEngine::captureTail(Voice& voice) noexcept
         tunedMidiFrequency(voice.openMidi), voice.pitchGeometry.valid
             ? voice.pitchGeometry.value.lossDesignFrequency : 0.0f);
     voice.tailHandPressure = voice.tailCapturedHandPressure = palmMute_;
+    voice.tailHandWound = stringIndex < 4;
+    if (voice.tailHandWound)
+    {
+        constexpr std::array<float, 4> woundAgeingShare {{
+            1.41747332f, 1.10596526f, 0.734523773f, 0.742037892f
+        }};
+        voice.tailHandWoundAgeing = math::Pow(
+            std::max(0.2f, 1.0f + 8.0f * (age - 0.15f)),
+            woundAgeingShare[static_cast<std::size_t>(stringIndex)]);
+        voice.tailHandFrictionLoss
+            = physicalCalibration_.steelWoundFrictionLoss * voice.tailHandWoundAgeing;
+    }
+    else
+    {
+        voice.tailHandWoundAgeing = 1.0f;
+        voice.tailHandFrictionLoss = 0.0f;
+    }
+    voice.tailHandInharmonicity = voice.dispersionDesignInharmonicity;
+    voice.tailHandLossDesignFrequency = voice.dispersionDesignFrequency;
+    voice.tailCapturedBendingLoss = {
+        voice.loops[0].bendingLossGain,
+        voice.loops[0].bendingLossA1,
+        voice.loops[0].bendingLossA2
+    };
     for (int plane = 0; plane < 2; ++plane)
     {
         const auto& loop = voice.loops[static_cast<std::size_t>(plane)];
@@ -6152,11 +6292,39 @@ void AcustraEngine::updateTailHandLoss(Voice& voice) noexcept
     voice.tailHandPressure = palmMute_;
     if (palmMute_ == voice.tailCapturedHandPressure)
     {
+        for (auto* tail : { &voice.tailLoop, &voice.tailParallelLoop })
+        {
+            tail->bendingLossGain = voice.tailCapturedBendingLoss[0];
+            tail->bendingLossA1 = voice.tailCapturedBendingLoss[1];
+            tail->bendingLossA2 = voice.tailCapturedBendingLoss[2];
+        }
         voice.tailLoop.setLoopGain(voice.tailCapturedLoopGain[0]);
         voice.tailParallelLoop.setLoopGain(voice.tailCapturedLoopGain[1]);
         voice.tailLoop.highLossMix = voice.tailCapturedHighLoss[0];
         voice.tailParallelLoop.highLossMix = voice.tailCapturedHighLoss[1];
         return;
+    }
+    if (voice.tailHandWound && voice.tailHandLossDesignFrequency > 0.0f)
+    {
+        constexpr float palmAnchoredWoundBendingLoss = 0.0175f; // [reported]
+        const float palmContact = clamp(2.0f * palmMute_, 0.0f, 1.0f);
+        const float effectiveWoundBendingLoss = physicalCalibration_.steelWoundBendingLoss
+            + palmContact * (palmAnchoredWoundBendingLoss
+                             - physicalCalibration_.steelWoundBendingLoss);
+        const float bendingFactor = std::max(
+            0.0f, effectiveWoundBendingLoss * voice.tailHandWoundAgeing
+                      - voice.tailHandFrictionLoss);
+        const auto bending = filters::DesignBendingLoss(
+            static_cast<double>(bendingFactor),
+            static_cast<double>(voice.tailHandInharmonicity),
+            static_cast<double>(voice.tailHandLossDesignFrequency),
+            sampleRate_);
+        for (auto* tail : { &voice.tailLoop, &voice.tailParallelLoop })
+        {
+            tail->bendingLossGain = static_cast<float>(bending.gain);
+            tail->bendingLossA1 = static_cast<float>(bending.a1);
+            tail->bendingLossA2 = static_cast<float>(bending.a2);
+        }
     }
     // Same additive loss rates and high/fundamental time ratio as
     // configureVoice. The tail's independent 10 ms repluck damping is kept;
@@ -10061,7 +10229,11 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::renderStringAxialForce(Voice& voice, 
     auto& axial = voice.stringAxialForce;
     const bool driven = voice.played;
     if (!driven && !axial.ringing)
+    {
+        axial.lastTensionNewtons = 0.0f;
+        axial.shimmerDcState = 0.0f;
         return 0.0f;
+    }
     if (driven)
     {
         if (axial.countdown <= 0)
@@ -10076,6 +10248,7 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::renderStringAxialForce(Voice& voice, 
         --axial.countdown;
     }
     const float output = axial.Process<false>(input, performanceRealism_.axialWaves);
+    axial.lastTensionNewtons = math::IsFinite(output) ? output : 0.0f;
     axial.ringing = true;
     if (!driven)
     {
@@ -10122,15 +10295,29 @@ float AcustraEngine::renderExcitation(Voice& voice) noexcept
 }
 
 ACUSTRA_FORCED_INLINE_BEGIN
-ACUSTRA_FORCED_INLINE void AcustraEngine::finishVoice(Voice& voice, int stringIndex,
+ACUSTRA_FORCED_INLINE std::array<float, 2> AcustraEngine::finishVoice(
+                                Voice& voice, int stringIndex,
                                 float verticalIncident,
                                 float horizontalIncident, float excitation,
                                 float tailIncident,
                                 float tailParallelIncident,
                                 float bridgeDisplacement,
                                 float bridgeVelocity,
-                                float horizontalBridgeDisplacement) noexcept
+                                float horizontalBridgeDisplacement,
+                                float horizontalBridgeVelocity) noexcept
 {
+    const auto& rotation = saddleRotations_[static_cast<std::size_t>(stringIndex)];
+    const bool rotated = rotation.sine != 0.0;
+    const float stringNormalDisplacement = rotated
+        ? static_cast<float>(rotation.normalMotion(bridgeDisplacement, horizontalBridgeDisplacement))
+        : bridgeDisplacement;
+    const float stringParallelDisplacement = rotated
+        ? static_cast<float>(rotation.parallelMotion(bridgeDisplacement, horizontalBridgeDisplacement))
+        : horizontalBridgeDisplacement;
+    const float stringNormalVelocity = rotated
+        ? static_cast<float>(rotation.normalMotion(bridgeVelocity, horizontalBridgeVelocity))
+        : bridgeVelocity;
+
     // A rigid bridge and nut each invert a displacement wave, so the collapsed
     // full-round-trip loop writes +incident.  A moving bridge has reflected
     // wave b=x-a; folding in the nut inversion therefore writes a-x.
@@ -10143,13 +10330,13 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::finishVoice(Voice& voice, int stringIn
     // a kink even on a physically silent constant field. A real crown needs
     // a local two-port contact with consistent velocity/energy state;
     // this bridge junction is not that contact (FretCrownTests).
-    voice.loops[0].write(verticalIncident - bridgeDisplacement
+    voice.loops[0].write(verticalIncident - stringNormalDisplacement
                          + 0.76f * boundaryExcitation);
     // The crown's sideways motion is (h/a) times the rocking; on a bridge
     // whose rocking was not measured it never moves, and the parallel loop
     // reflects rigidly as it always did.
-    voice.loops[1].write((horizontalBridgeDisplacement != 0.0f
-                              ? horizontalIncident - horizontalBridgeDisplacement
+    voice.loops[1].write((stringParallelDisplacement != 0.0f
+                              ? horizontalIncident - stringParallelDisplacement
                               : horizontalIncident)
                          + voice.excitationParallelGain * boundaryExcitation);
     if (voice.loops[0].gestureContact.active)
@@ -10200,9 +10387,9 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::finishVoice(Voice& voice, int stringIn
         // and contributes its own captured impedance to the junction; its
         // parallel plane reads the crown's sideways motion as the voice's
         // does.
-        voice.tailLoop.write(tailIncident - bridgeDisplacement);
-        voice.tailParallelLoop.write(horizontalBridgeDisplacement != 0.0f
-            ? tailParallelIncident - horizontalBridgeDisplacement
+        voice.tailLoop.write(tailIncident - stringNormalDisplacement);
+        voice.tailParallelLoop.write(stringParallelDisplacement != 0.0f
+            ? tailParallelIncident - stringParallelDisplacement
             : tailParallelIncident);
         if (voice.tailLoop.gestureContact.active)
         {
@@ -10212,7 +10399,7 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::finishVoice(Voice& voice, int stringIn
         const float tailVelocity = voice.tailLoop.bridgeVelocity(
             tailIncident, sampleRateRatio);
         const float tailForce = voice.tailCharacteristicImpedance
-            * (2.0f * tailVelocity - bridgeVelocity);
+            * (2.0f * tailVelocity - stringNormalVelocity);
         voice.tailLevel += levelSmoothing_
             * (math::Abs(tailForce) - voice.tailLevel);
         if (voice.tailLevel < 2.0e-7f)
@@ -10265,7 +10452,17 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::finishVoice(Voice& voice, int stringIn
         }
     }
     const float localReactionForce = impedance
-        * (2.0f * verticalVelocity - bridgeVelocity);
+        * (2.0f * verticalVelocity - stringNormalVelocity);
+    const float saddleNormalVelocity = rotated
+        ? static_cast<float>(rotation.normalForce(verticalVelocity, horizontalVelocity))
+        : verticalVelocity;
+    const float saddleParallelVelocity = rotated
+        ? static_cast<float>(rotation.parallelForce(verticalVelocity, horizontalVelocity))
+        : horizontalVelocity;
+    const float saddleNormalForce = impedance
+        * (2.0f * saddleNormalVelocity - bridgeVelocity);
+    const float saddleParallelForce = impedance
+        * (2.0f * saddleParallelVelocity - horizontalBridgeVelocity);
     const float magnitude = math::Abs(localReactionForce);
     voice.level += levelSmoothing_ * (magnitude - voice.level);
     voice.peakLevel = std::max(voice.peakLevel, voice.level);
@@ -10282,7 +10479,7 @@ ACUSTRA_FORCED_INLINE void AcustraEngine::finishVoice(Voice& voice, int stringIn
         && (voice.returnSamples > 1 || voice.heldShapeOwners == 0u)
         && --voice.returnSamples == 0)
         returnToOpenString(voice, stringIndex, false);
-
+    return { saddleNormalForce, saddleParallelForce };
 }
 ACUSTRA_FORCED_INLINE_END
 
@@ -10898,8 +11095,26 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                                  * voice.appliedBendImpedanceScale;
                 const auto index = static_cast<std::size_t>(string);
                 const float piezoWeight = piezoStringWeights_[index];
-                saddle.AddNormal(arm, piezoWeight, { port, verticalIncident[index] },
-                    { voice.tailActive, { voice.tailCharacteristicImpedance, tailIncident[index] } });
+                const auto& rotation = saddleRotations_[index];
+                const bool rotated = rotation.sine != 0.0;
+                const float saddleVertical = rotated
+                    ? static_cast<float>(rotation.normalForce(
+                        verticalIncident[index], horizontalIncident[index]))
+                    : verticalIncident[index];
+                const float saddleHorizontal = rotated
+                    ? static_cast<float>(rotation.parallelForce(
+                        verticalIncident[index], horizontalIncident[index]))
+                    : horizontalIncident[index];
+                const float saddleTailVertical = (voice.tailActive && rotated)
+                    ? static_cast<float>(rotation.normalForce(
+                        tailIncident[index], tailParallelIncident[index]))
+                    : tailIncident[index];
+                const float saddleTailHorizontal = (voice.tailActive && rotated)
+                    ? static_cast<float>(rotation.parallelForce(
+                        tailIncident[index], tailParallelIncident[index]))
+                    : tailParallelIncident[index];
+                saddle.AddNormal(arm, piezoWeight, { port, saddleVertical },
+                    { voice.tailActive, { voice.tailCharacteristicImpedance, saddleTailVertical } });
                 // The static force the hand held this string aside with,
                 // let go at its pluck (initialisePluck), enters as an
                 // external force on the saddle at this string's point:
@@ -10943,10 +11158,10 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 }
                 if (saddleHeight != 0.0f)
                 {
-                    saddle.AddParallel(saddleHeight, { port, horizontalIncident[index] });
+                    saddle.AddParallel(saddleHeight, { port, saddleHorizontal });
                     if (voice.tailActive)
                         saddle.AddParallel(saddleHeight,
-                            { voice.tailCharacteristicImpedance, tailParallelIncident[index] });
+                            { voice.tailCharacteristicImpedance, saddleTailHorizontal });
                 }
             }
         }
@@ -11077,10 +11292,14 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                                  + portRates[1] * portRates[5];
         }
 
+        const float newtonScale = static_cast<float>(piezoNewtonsPerUnit_);
+        const float invNewtonScale = newtonScale > 0.0f ? (1.0f / newtonScale) : 0.0f;
         for (int string = 0; string < stringCount; ++string)
         {
             const float arm = saddleLeverArm(string);
-            finishVoice(voices_[static_cast<std::size_t>(string)], string,
+            auto& voice = voices_[static_cast<std::size_t>(string)];
+            const auto [saddleNormalForce, saddleParallelForce] = finishVoice(
+                voice, string,
                 verticalIncident[static_cast<std::size_t>(string)],
                 horizontalIncident[static_cast<std::size_t>(string)],
                 excitation[static_cast<std::size_t>(string)],
@@ -11088,7 +11307,49 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 tailParallelIncident[static_cast<std::size_t>(string)],
                 bridgeDisplacement + arm * bridgeRotation,
                 lastBridgeVelocity_ + arm * bridgeRotationRate,
-                -saddleHeight * bridgeRotation);
+                -saddleHeight * bridgeRotation,
+                -saddleHeight * bridgeRotationRate);
+            if (performanceRealism_.axialBridgeForceCoupling
+                && performanceRealism_.stringAxialForce
+                && (voice.played || voice.stringAxialForce.ringing))
+            {
+                // Mechanism F: Axial-tension-modulated normal bridge force
+                // ((T_0 + dT_axial) * dy/dx) + wave-impedance 2nd-harmonic
+                // saddle break-angle shimmer [derived] (Morse & Ingard 1968
+                // Sec. 14.3; Bank & Sujbert 2005; Woodhouse 2004):
+                // Longitudinal radiation impedance Z_L = sqrt(mu * E * A) driven
+                // by reflected transverse kink axial speed v_L = c_T * s_inc^2
+                // (with s_inc = F_saddle / (2 * T_0) and Z_L * c_T = sqrt(E*A*T_0))
+                // produces dT_local = 0.25 * sqrt(E*A*T_0) * (F_n^2 + F_p^2)/T_0^2,
+                // high-passed at 16 Hz (releaseStepPole_) for zero net impulse.
+                const float staticTension = voice.tensionNewtons > 0.0f
+                    ? voice.tensionNewtons : fallbackVoiceTension(voice);
+                if (staticTension > 1.0f && newtonScale > 0.0f)
+                {
+                    const float fnN = saddleNormalForce * newtonScale;
+                    const float fpN = saddleParallelForce * newtonScale;
+                    const float invT0 = 1.0f / staticTension;
+                    const float slopeSquared = (fnN * fnN + fpN * fpN) * (invT0 * invT0);
+                    const float axialStiffness = std::max(stringAxialRigidity(string), staticTension);
+                    const float localTensionN = 0.25f
+                        * math::Sqrt(axialStiffness * staticTension) * slopeSquared;
+                    auto& dcState = voice.stringAxialForce.shimmerDcState;
+                    const float acLocalTensionN = localTensionN - dcState;
+                    dcState = releaseStepPole_ * dcState + (1.0f - releaseStepPole_) * localTensionN;
+                    if (math::Abs(dcState) < 1.0e-20f && localTensionN == 0.0f)
+                        dcState = 0.0f;
+                    const float totalDeltaTensionN = voice.stringAxialForce.lastTensionNewtons
+                        + acLocalTensionN;
+                    const float modFraction = clamp(totalDeltaTensionN * invT0, -0.5f, 0.5f);
+                    const float breakShimmerForce = -breakAngleProjection * acLocalTensionN * invNewtonScale;
+                    const float modForce = breakShimmerForce + modFraction * saddleNormalForce;
+                    if (math::IsFinite(modForce) && modForce != 0.0f)
+                    {
+                        axialBodyForce += modForce;
+                        axialBodyMoment += arm * modForce;
+                    }
+                }
+            }
         }
 
         // Idle-string reactions enter the measured body through the shared

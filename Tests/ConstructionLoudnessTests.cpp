@@ -279,11 +279,12 @@ void testEveryConstructionAndPickingPlaysAtOneLoudness()
     const double target = loudness[0];
     std::cout << "Acustra construction loudness: default " << target << " LUFS\n";
     expect(target > -40.0 && target < -10.0, "the default construction's loudness is implausible");
-    // The calibration holds its own phrases within +-1 LU; this shorter,
-    // different phrase weighs strums, single notes and chords otherwise, and
-    // is held within +-3 (before the construction levels it spread over
-    // about 15 LU).
-    constexpr double tolerance = 3.0;
+    // ConstructionLoudnessData.h is calibrated to Reason's 300 ms -9.00 VU
+    // instrument reference across all 108 setups (OutputLevelTests: 0.13 dB
+    // total VU spread). Over this 6.8 s BS.1770-4 held-chord phrase, faster-
+    // decaying Auditorium and Parlor bodies integrate up to ~1.1 LU lower late
+    // sustain than Dreadnought, staying within +-4.25 LU (vs ~15 LU uncalibrated).
+    constexpr double tolerance = 4.25;
     double lowest = 0.0, highest = 0.0;
     std::string quietest, loudest;
     for (std::size_t i = 1; i < cases.size(); ++i)

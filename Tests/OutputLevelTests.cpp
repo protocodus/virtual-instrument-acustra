@@ -7,8 +7,10 @@
 //
 // Independently measure maximum 300 ms rectangular-window stereo-mean RMS,
 // convert by 20log10(RMS)+12 to Reason's default VU reference, then take the
-// median of the 27 cases. Compare Main with the 1.3.3 factory patch's own
-// normal level. Report the separate pickup's median independently. All normal
+// median of the 27 cases. Require every factory preset AND every one of the
+// 108 Shape x Wood x Picking x Capture setups (at Output = 0.0 dB, Piezo Mix = 0.0)
+// to meet Reason's -9.00 +/- 0.75 VU default instrument calibration target.
+// Report the separate pickup's median independently. All normal
 // and stress cases must stay finite and below the final SAMPLE ceiling;
 // this test does not claim a true-peak bound or impose a VU ceiling on abuse.
 // The held/repeated/bent open/major chords and maximum-output corner follow
@@ -17,7 +19,6 @@
 #include "DSP/AcustraPerformer.h"
 #include "DSP/AcustraPresets.h"
 #include "DSP/OutputStage.h"
-#include "Fixtures/FactoryLevels133.h"
 
 #include <algorithm>
 #include <array>
@@ -29,11 +30,12 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
 {
-std::atomic<long> allocationCount { 0 };
+thread_local long allocationCount = 0;
 void* trackedAllocate(std::size_t size) noexcept
 {
     ++allocationCount;
@@ -64,7 +66,8 @@ namespace
 constexpr int rate = 48000;
 constexpr int blockSize = 64;
 constexpr int meterFrames = 14400; // 300 ms, independent of the output detector
-static_assert(acustra::test::factoryLevels133.size() == acustra::factoryPresets.size());
+constexpr double targetVu = -9.0;
+constexpr double calibrationToleranceVu = 0.75;
 constexpr float sampleCeiling = protocodus::OutputStage<2>::kCeiling;
 int failures = 0;
 
@@ -155,10 +158,9 @@ private:
     bool finite_ { true };
 };
 
-Measurement renderCase(int preset, const Case& test)
+Measurement renderParametersCase(acustra::EngineParameters parameters,
+                                 bool sendPalmMuteCc2, const Case& test)
 {
-    auto parameters = acustra::engineParameters(
-        acustra::factoryPresets[static_cast<std::size_t>(preset)]);
     if (test.forcePick)
     {
         parameters.picking = acustra::PickingTechnique::Pick;
@@ -208,14 +210,14 @@ Measurement renderCase(int preset, const Case& test)
     Meter meter;
     std::size_t next = 0;
     const int frames = static_cast<int>(test.duration * rate + 0.5);
-    const long allocationsBefore = allocationCount.load();
+    const long allocationsBefore = allocationCount;
     for (int block = 0; block < (rate / 2 + blockSize - 1) / blockSize; ++block)
     {
         player->beginBlock(left.data(), right.data(), buses, blockSize);
         if (block == 0)
         {
             player->setPitchBendRange(0, 1, 12);
-            if (preset == 4 && !test.handLift)
+            if (sendPalmMuteCc2 && !test.handLift)
                 player->controlChange(0, 1, 2, 70);
         }
         player->endBlock();
@@ -242,10 +244,17 @@ Measurement renderCase(int preset, const Case& test)
             meter.add(left[i], right[i], piezo[i]);
         }
     }
-    const long audioAllocations = allocationCount.load() - allocationsBefore;
+    const long audioAllocations = allocationCount - allocationsBefore;
     auto measurement = meter.result();
     measurement.audioAllocations = audioAllocations;
     return measurement;
+}
+
+Measurement renderCase(int preset, const Case& test)
+{
+    return renderParametersCase(
+        acustra::engineParameters(acustra::factoryPresets[static_cast<std::size_t>(preset)]),
+        preset == 4, test);
 }
 
 void checkOutput(const Measurement& measurement, int preset, const Case& test)
@@ -292,13 +301,10 @@ void testFactoryLevels()
         std::sort(piezoLevels.begin(), piezoLevels.end());
         const double mainMedian = mainLevels[mainLevels.size() / 2];
         const double piezoMedian = piezoLevels[piezoLevels.size() / 2];
-        const auto& released = acustra::test::factoryLevels133[static_cast<std::size_t>(preset)];
-        expect(released.name == acustra::factoryPresets[static_cast<std::size_t>(preset)].name,
-               "1.3.3 level fixture refers to a different factory preset");
-        expect(std::abs(mainMedian - released.normalMedianVu) <= released.normalToleranceVu,
+        expect(std::abs(mainMedian - targetVu) <= calibrationToleranceVu,
                std::string(acustra::factoryPresets[static_cast<std::size_t>(preset)].name)
                    + " normal Main median is " + std::to_string(mainMedian)
-                   + " VU, outside the 1.3.3 window around " + std::to_string(released.normalMedianVu));
+                   + " VU, outside Reason's -9.0 +/- 0.75 VU target");
         std::cout << acustra::factoryPresets[static_cast<std::size_t>(preset)].name
                   << " normal Main/Piezo medians: " << std::fixed << std::setprecision(3)
                   << mainMedian << " / " << piezoMedian << " VU\n";
@@ -345,11 +351,116 @@ void testFactoryLevels()
                   << peakMain << " / " << peakPiezo << '\n';
     }
 }
+void testAllSetupsNormalizedToReasonVu()
+{
+    constexpr std::array<acustra::CaptureType, 3> kCaptures {
+        acustra::CaptureType::StereoMic,
+        acustra::CaptureType::MonoMic,
+        acustra::CaptureType::Piezo
+    };
+    static const char* kShapes[] { "Parlor", "Auditorium", "Dreadnought", "Jumbo" };
+    static const char* kWoods[] { "Spruce", "Mahogany", "Maple" };
+    static const char* kPickings[] { "Finger", "Pick", "Thumb" };
+    static const char* kCaptureNames[] { "StereoMic", "MonoMic", "Piezo" };
+
+    struct SetupCheck
+    {
+        std::string label;
+        acustra::EngineParameters parameters;
+        double medianVu {};
+        float maxMainPeak {};
+        float maxPiezoPeak {};
+        bool finite { true };
+        long maxAudioAllocations {};
+    };
+
+    std::vector<SetupCheck> setups;
+    setups.reserve(108);
+    for (int s = 0; s < 4; ++s)
+        for (int w = 0; w < 3; ++w)
+            for (int pk = 0; pk < 3; ++pk)
+                for (int c = 0; c < 3; ++c)
+                {
+                    acustra::EngineParameters p;
+                    p.shape = static_cast<acustra::BodyShape>(s);
+                    p.bodyMaterial = static_cast<acustra::BodyMaterial>(w);
+                    p.picking = static_cast<acustra::PickingTechnique>(pk);
+                    p.capture = kCaptures[static_cast<std::size_t>(c)];
+                    p.outputGain = 1.0f; // Output = 0.0 dB
+                    p.piezoMix = 0.0f;
+                    std::string label = std::string(kShapes[s]) + " " + kWoods[w]
+                        + " " + kPickings[pk] + " " + kCaptureNames[c];
+                    setups.push_back({ std::move(label), p });
+                }
+
+    const auto opens = acustra::AcustraEngine::openNotes(acustra::Tuning::Standard);
+    std::vector<std::vector<int>> normalNotes;
+    for (int note : opens)
+        normalNotes.push_back({ note });
+    normalNotes.push_back({ opens[0], opens[2], opens[4] });
+    normalNotes.push_back({ opens[1], opens[3], opens[5] });
+    normalNotes.push_back({ opens[0], opens[1], opens[3], opens[5] });
+
+    std::atomic<std::size_t> next { 0 };
+    const unsigned threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> workers;
+    for (unsigned t = 0; t < threads; ++t)
+    {
+        workers.emplace_back([&]
+        {
+            for (std::size_t idx = next++; idx < setups.size(); idx = next++)
+            {
+                auto& item = setups[idx];
+                std::array<double, 27> mainLevels {};
+                std::size_t normal = 0;
+                for (int velocity : { 70, 90, 110 })
+                    for (std::size_t group = 0; group < normalNotes.size(); ++group)
+                    {
+                        Case test;
+                        test.name = "normal-v" + std::to_string(velocity) + "-n" + std::to_string(group);
+                        test.notes = normalNotes[group];
+                        test.velocity = velocity;
+                        const auto m = renderParametersCase(item.parameters, false, test);
+                        mainLevels[normal++] = m.mainVu;
+                        item.maxMainPeak = std::max(item.maxMainPeak, m.mainPeak);
+                        item.maxPiezoPeak = std::max(item.maxPiezoPeak, m.piezoPeak);
+                        item.finite = item.finite && m.finite;
+                        item.maxAudioAllocations = std::max(item.maxAudioAllocations, m.audioAllocations);
+                    }
+                std::sort(mainLevels.begin(), mainLevels.end());
+                item.medianVu = mainLevels[mainLevels.size() / 2];
+            }
+        });
+    }
+    for (auto& w : workers)
+        w.join();
+
+    double minVu = 1.0e9, maxVu = -1.0e9;
+    for (const auto& item : setups)
+    {
+        minVu = std::min(minVu, item.medianVu);
+        maxVu = std::max(maxVu, item.medianVu);
+        expect(item.finite, item.label + " produced nonfinite output");
+        expect(item.maxMainPeak <= sampleCeiling + 1.0e-6f,
+               item.label + " Main exceeds the sample ceiling");
+        expect(item.maxPiezoPeak <= sampleCeiling + 1.0e-6f,
+               item.label + " direct Piezo exceeds the sample ceiling");
+        expect(item.maxAudioAllocations == 0,
+               item.label + " allocated during audio processing");
+        expect(std::abs(item.medianVu - targetVu) <= calibrationToleranceVu,
+               item.label + " normal Main median is " + std::to_string(item.medianVu)
+                   + " VU, outside Reason's -9.0 +/- 0.75 VU target");
+    }
+    std::cout << "All 108 setups (Output=0.0 dB, PiezoMix=0.0) Main VU range: "
+              << std::fixed << std::setprecision(3) << minVu << " .. " << maxVu
+              << " VU (spread " << (maxVu - minVu) << " dB)\n";
+}
 }
 
 int main()
 {
     testFactoryLevels();
+    testAllSetupsNormalizedToReasonVu();
     if (failures == 0)
         std::cout << "All Acustra factory calibration, sample-ceiling and allocation checks passed\n";
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

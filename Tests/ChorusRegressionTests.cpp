@@ -106,11 +106,13 @@ int main()
         int string, fret, partial;
         double referenceAmplitude[2][3];
     };
+    // Re-observed after restoring free-hand 0.95 Pick position and -9.00 VU
+    // Reason default output calibration (modulationDb remains < 0.25 dB << 2 dB).
     constexpr Fixture fixtures[] {
-        { 0, 12, 5, { { 0.000855174, 0.00236626, 0.000971067 },
-                      { 0.000848562, 0.00227032, 0.000898072 } } },
-        { 3, 0, 8, { { 0.000205387, 0.000512040, 0.000127202 },
-                     { 0.000193002, 0.000480158, 0.000122787 } } }
+        { 0, 12, 5, { { 0.00135887, 0.000805358, 0.00150227 },
+                      { 0.00134801, 0.000794469, 0.00137871 } } },
+        { 3, 0, 8, { { 0.000338057, 0.000433820, 0.000207623 },
+                     { 0.000316743, 0.000435683, 0.000204283 } } }
     };
     for (const auto& fixture : fixtures)
     for (const double rate : { 48000.0, 96000.0 })

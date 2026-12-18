@@ -2,6 +2,7 @@
 // Real-reference spread is evidence for the listening hypothesis, not a claim
 // that the unlabelled Eastman takes were played at identical force or frets.
 #include "DSP/AcustraEngine.h"
+#include "DSP/FingerContact.h"
 #include "ProtocodusDSP/Pickups/PickRelease.h"
 
 #include <algorithm>
@@ -35,6 +36,18 @@ struct AcustraEngineTestAccess
     { AcustraEngine::conditionRepluckContact(loop, position, stopVelocity); }
     static void conditionHold(Loop& loop, float position, float engagement)
     { AcustraEngine::conditionRepluckContact(loop, position, true, engagement); }
+    static void conditionViscoelastic(Loop& loop, float position, bool plectrum,
+                                      double elapsedSeconds, float engagement = 1.0f)
+    {
+        const double hold = detail::repluckViscoelasticHold(plectrum, elapsedSeconds, engagement);
+        if (hold > 0.0)
+        {
+            constexpr std::size_t capacity = std::tuple_size_v<decltype(Loop::delay)>;
+            std::array<double, capacity> wave {}, kept {};
+            detail::conditionViscoelasticHold(loop.delay, loop.writeIndex,
+                loop.currentDelay, position, hold, wave, kept);
+        }
+    }
     static std::array<double, 2> work(const Loop& fresh, const Loop& previous,
                                      float* increments = nullptr)
     { return AcustraEngine::repluckIncrementWork(fresh, previous, increments); }
@@ -796,11 +809,18 @@ void testContactActsOnTheReleasedRepeatAndPreservesOtherCaptures()
 
 void testMergedWaveContainsTheOldMotionAndItsBudgetedNewRelease()
 {
+    for (const bool viscoelastic : { false, true })
     for (const double rate : { 44100.0, 96000.0 })
         for (const int note : { 40, 60 })
             for (const int elapsed : { 97, 509, 4093 })
             {
                 auto ringing = fresh(rate), sourceOnly = fresh(rate);
+                for (auto* candidate : { ringing.get(), sourceOnly.get() })
+                {
+                    auto realism = candidate->performanceRealism();
+                    realism.viscoelasticRepluckContact = viscoelastic;
+                    candidate->setPerformanceRealism(realism);
+                }
                 ringing->noteOn(note, 0.6f, 1); sourceOnly->noteOn(note, 0.6f, 1);
                 advance(*ringing, elapsed); advance(*sourceOnly, elapsed);
                 const auto old = Access::sounding(*ringing);
@@ -818,6 +838,9 @@ void testMergedWaveContainsTheOldMotionAndItsBudgetedNewRelease()
                 for (int plane = 0; plane < 2; ++plane)
                 {
                     auto compatible = old[plane];
+                    if (viscoelastic)
+                        Access::conditionViscoelastic(compatible, Access::contact(*ringing),
+                            false, static_cast<double>(elapsed) / rate);
                     Access::condition(compatible, Access::contact(*ringing), true);
                     expect(slopeEnergy(compatible) <= slopeEnergy(old[plane]) * (1.0 + 2.0e-6),
                            "the preceding hold added stored string energy before merging");

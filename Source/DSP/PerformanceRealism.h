@@ -127,15 +127,26 @@ struct PerformanceRealism
     // its string and only attacks not yet struck move, as from 2026-10-02 to
     // 1.9.67.
     bool formingChordMovesSounded { true };
-    // A chord (two or more keys on one sample, or still forming) that cannot
-    // be held in one hand beside an older chord's keys still down is fretted
-    // as if those had been let go: it takes their strings where the hand
-    // is, and the notes on the strings it takes end (AcustraEngine::planChord,
+    // the note's string lifts and slides there, heard before the note instead of
+    // (AcustraEngine::planChord,
     // reshapeFormingChord, takeHandForChord). A key held on its own keeps
     // its string. Off, every key that is down keeps its string, as up to
     // 1.9.68, and a chord change played with the keys overlapping is fretted
     // around the old chord, up the neck.
     bool chordChangeTakesHand { true };
+    // Conserve broadband Parseval radiation power across 300 Hz-3 kHz on each
+    // pushing (Rh) and rocking (Rm) microphone path when typicalRadiation
+    // clamps outlier resonances, preventing a -2 to -3 dB midrange drain.
+    bool radiationPowerConservation { true };
+    // Mechanism D: Viscoelastic flesh/plectrum hold damping on re-plucked
+    // sounding strings (FingerContact.h).
+    bool viscoelasticRepluckContact { true };
+    // Mechanism E: Reciprocal orthogonal 2x2 polarization basis rotation at the
+    // crowned saddle (PolarizationRotation.h).
+    bool saddlePolarizationRotation { true };
+    // Mechanism F: Axial-tension-modulated normal transverse bridge force
+    // coupling ((T_0 + dT_axial) * dy/dx) for strong-pluck harmonic shimmer.
+    bool axialBridgeForceCoupling { true };
 };
 
 } // namespace acustra

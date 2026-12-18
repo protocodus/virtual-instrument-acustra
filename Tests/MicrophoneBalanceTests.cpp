@@ -90,7 +90,7 @@ Section sectionAt(int index, bool previous)
     auto section = original[static_cast<std::size_t>(index)];
     if (!previous && index == 0) section.gain = -2.42;
     if (!previous && index == 1) section.gain = 0.0;
-    if (!previous && index >= 3) section.gain = index == 3 ? -2.6 : 2.6;
+    if (!previous && index >= 3) section.gain = std::clamp(section.gain, -2.80, 2.80);
     return section;
 }
 

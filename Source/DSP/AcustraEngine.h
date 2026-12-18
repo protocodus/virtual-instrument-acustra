@@ -6,7 +6,9 @@
 #pragma once
 
 #include "FittedPhysicalData.h"
+#include "FingerContact.h"
 #include "PerformanceRealism.h"
+#include "PolarizationRotation.h"
 #include "OutputStage.h"
 #include "GuitarNoises.h"
 #include "ProtocodusDSP/Circuits/PiezoPreamp.h"
@@ -1129,6 +1131,8 @@ private:
             std::uint32_t lengthBits { 0 }, tensionBits { 0 };
             std::uint32_t scaleBits { 0 }, lossBits { 0 };
             float forceScale { 0.0f };
+            float lastTensionNewtons { 0.0f };
+            float shimmerDcState { 0.0f };
             bool ringing { false };
             int quietSamples { 0 };
             // The stretch last evaluated and its one-host-sample change.
@@ -1178,6 +1182,12 @@ private:
         float tailCapturedHandPressure { 0.0f };
         std::array<float, 2> tailCapturedLoopGain {};
         std::array<float, 2> tailCapturedHighLoss {};
+        std::array<float, 3> tailCapturedBendingLoss {};
+        float tailHandWoundAgeing { 1.0f };
+        float tailHandFrictionLoss { 0.0f };
+        float tailHandInharmonicity { 0.0f };
+        float tailHandLossDesignFrequency { 0.0f };
+        bool tailHandWound { false };
         // The retained virtual-string branch keeps the port it had at capture,
         // including its applied member bend, while the main voice is retuned.
         float tailCharacteristicImpedance { 0.0f };
@@ -1861,11 +1871,14 @@ private:
     ACUSTRA_ALWAYS_INLINE float renderStringAxialForce(Voice& voice, int stringIndex) noexcept;
     float renderReleaseNoise(Voice& voice) noexcept;
     void addReleaseNoise(Voice& voice) noexcept;
-    ACUSTRA_ALWAYS_INLINE void finishVoice(Voice& voice, int stringIndex, float verticalIncident,
+    void updateSaddleRotations() noexcept;
+    ACUSTRA_ALWAYS_INLINE std::array<float, 2> finishVoice(
+                     Voice& voice, int stringIndex, float verticalIncident,
                      float horizontalIncident, float excitation,
                      float tailIncident, float tailParallelIncident,
                      float bridgeDisplacement,
-                     float bridgeVelocity, float horizontalBridgeDisplacement) noexcept;
+                     float bridgeVelocity, float horizontalBridgeDisplacement,
+                     float horizontalBridgeVelocity = 0.0f) noexcept;
     BodyOutput renderBody(float bridgeInput, float bodyMoment) noexcept;
     float renderPiezo(float force) noexcept;
     void resetPiezo() noexcept;
@@ -1876,6 +1889,7 @@ private:
     EngineParameters parameters_ {};
     PhysicalCalibration physicalCalibration_ { fittedPhysicalCalibration };
     PerformanceRealism performanceRealism_ {};
+    std::array<detail::PolarizationRotation, stringCount> saddleRotations_ {};
     std::array<Voice, stringCount> voices_ {};
     std::array<BodyMode, bodyModeCount> bodyModes_ {};
     std::array<BodyConfiguration, 12> bodyConfigurations_ {};
