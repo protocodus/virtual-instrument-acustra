@@ -1233,7 +1233,7 @@ later builds to exceed.
 
 <!-- The block between the build-download markers is rewritten by .github/workflows/main-build.yml; edits there are overwritten. -->
 <!-- build-download-begin -->
-**[Download main build 194](https://github.com/protocodus/virtual-instrument-acustra/actions/runs/50122161608/artifacts/17155587618)**, built from [`38158e557659`](https://github.com/protocodus/virtual-instrument-acustra/commit/38158e557659d1b13b23b1dc5c4cb8b5dbd6c18b). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 195](https://github.com/protocodus/virtual-instrument-acustra/actions/runs/50250425666/artifacts/17208465822)**, built from [`1515cf694118`](https://github.com/protocodus/virtual-instrument-acustra/commit/1515cf6941188e9e4c427df69150f53fece40c33). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
