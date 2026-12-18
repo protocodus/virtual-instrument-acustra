@@ -5,6 +5,14 @@ the repository's `CLAUDE.md`. A choice made by ear is recorded as made by ear,
 never written up as though a measurement had settled it.
 Entries for numerical optimizations state their validation separately.
 
+## 2026-12-18 — The Pick strikes at 1.3.3's 60 mm again, 1.9.83 (an A–B–C set sent; the owner chose C)
+
+What was being decided. The owner heard the shipping Pick (1.9.81) as "very metallic and high-biased". Two causes were found. 1.9.81 had reset the wound strings' bending loss to the bare core wire's 0.002334375, so their 6-20 kHz rang about 15 dB over 1.3.3 for 250 ms; 1.9.82 restored 0.0175 (a measured regression, no listening needed). The second is where the free (not palm-muting) plectrum strikes: 141 mm from the saddle since 1.9.81's free-hand ratio 0.95 (the Eastman E1D comb fit), against 1.3.3's 60 mm. From 141 mm a low string's pluck-point comb takes 4-6 dB out of 1-2 kHz and adds 2-3 dB under 250 Hz (E2-E5, velocity 0.7, octave shares of the note's energy).
+
+The letters. One picked phrase (three arpeggios from E2, A2 and G2, 48 kHz, block 64, default preset with Pick), whole-file RMS matched to A: A = main 1.9.81; B = 1.9.82 (wound loss only); C = released 1.3.3's engine (trim +7.28 dB).
+
+The verdict. The owner chose C ("c is best"). Both picked-hand positions are each physically defensible; this is the by-ear choice between them, not a measurement. It licensed moving the free hand to the anchored hand's 60 mm (pickFreeHandDistanceRatio 0.95 → 0.40), after which the Pick's octave shares stand within 1.6 dB of 1.3.3's from 62 Hz to 15 kHz, and re-levelling the twelve Pick cells of the construction loudness table to Acustra.OutputLevels' -9 VU medians (each cell scaled by its measured median's distance from -9 VU; the near-bridge stroke had made them 2-3 dB louder). CalibrateConstructionLoudness.py --pickings pick was tried first and rejected: it levels on LUFS of its own phrase and left the cells 1-1.8 dB under -9 VU. The Jumbo Steel Pick preset's Output moves -0.5 → -1.5 dB and Palm Muted Steel Pick's 1.5 → 3.6 dB (palm muting already struck at 60 mm, so its own level did not rise). Two fixtures moved with the geometry, each explained beside it: ChorusRegression's Pick partial references, and PhysicalRealismUpgrade's mechanism-F shimmer ceiling (the stroke's tension rise doubles at 60 mm for the same release displacement). Nothing else of 1.3.3 was carried over; 1.3.3 had no axial bridge-force coupling (mechanism F), which the 1.9.83 Pick still carries.
+
 ## 2026-12-16 — The Pick lets go more sharply, 1.9.80 (an A–B–C set sent; the owner chose B)
 
 **What was being decided.** After keeping the microphone bound (the entry

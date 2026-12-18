@@ -39,6 +39,15 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.83 — 2026-12-18 — The Pick strikes near the bridge again
+
+- The Pick strikes 60 mm from the saddle, as released 1.3.3 did, instead of
+  141 mm. From the farther point a low string lost 4–6 dB at 1–2 kHz and
+  gained bass, a hollow Pick; the owner chose 1.3.3's Pick by ear. Picked
+  notes now stand within 1.6 dB of 1.3.3 in every octave. Pick levels were
+  re-levelled to -9 VU, and the Jumbo Steel Pick and Palm Muted Steel Pick
+  presets re-trimmed.
+
 ### 1.9.82 — 2026-12-18 — The Pick stops ringing metallic
 
 - The wound strings (E, A, D, G) lose their highs at released 1.3.3's rate

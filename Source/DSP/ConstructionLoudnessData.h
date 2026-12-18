@@ -5,6 +5,8 @@
 // default construction (Dreadnought, Spruce, Finger = 1.0f). A cell is
 //   (shape * 3 + wood) * 3 + picking
 // in the enums' order in AcustraEngine.h.
+// 1.9.83: the twelve Pick cells were scaled to Acustra.OutputLevels' -9 VU
+// medians after the Pick moved to 60 mm (Docs/decisions.md, 2026-12-18).
 #pragma once
 
 #include <array>
@@ -14,35 +16,35 @@ namespace acustra::detail
 // The factor on the output reference (outputReferenceFor).
 inline constexpr std::array<float, 36> constructionMicReference {{
     // original parlor: spruce, mahogany, maple x finger, pick, thumb
-    0.843631446f, 0.78927958f, 0.906313717f, 0.915415466f, 0.878722072f, 1.00095093f, 0.981300175f, 0.959598899f, 1.09414744f,
+    0.843631446f, 0.59594951f, 0.906313717f, 0.915415466f, 0.628406307f, 1.00095093f, 0.981300175f, 0.721182851f, 1.09414744f,
     // original auditorium: spruce, mahogany, maple x finger, pick, thumb
-    0.846599817f, 0.732080281f, 0.839353561f, 0.912102938f, 0.813851178f, 1.15306795f, 1.03644943f, 0.999416053f, 1.12089622f,
+    0.846599817f, 0.512509428f, 0.839353561f, 0.912102938f, 0.611683825f, 1.15306795f, 1.03644943f, 0.793727031f, 1.12089622f,
     // original dreadnought: spruce, mahogany, maple x finger, pick, thumb
-    1.0f, 0.850971103f, 1.08403957f, 1.02608693f, 0.921591043f, 1.06848967f, 1.23760712f, 1.18865144f, 1.40692377f,
+    1.0f, 0.610967505f, 1.08403957f, 1.02608693f, 0.71504347f, 1.06848967f, 1.23760712f, 0.878669539f, 1.40692377f,
     // original jumbo: spruce, mahogany, maple x finger, pick, thumb
-    0.800211251f, 0.770713866f, 0.820501506f, 1.07756138f, 0.936558664f, 1.10938632f, 1.13294017f, 1.06704724f, 1.22235799f
+    0.800211251f, 0.57724705f, 0.820501506f, 1.07756138f, 0.697489117f, 1.10938632f, 1.13294017f, 0.847806705f, 1.22235799f
 }};
 // The mono microphone's factor over constructionMicReference.
 inline constexpr std::array<float, 36> constructionMonoTrim {{
     // original parlor: spruce, mahogany, maple x finger, pick, thumb
-    1.08376741f, 0.97893995f, 1.10467112f, 1.09069026f, 0.948906481f, 1.04460907f, 1.14240217f, 0.980982184f, 1.06191897f,
+    1.08376741f, 0.987294692f, 1.10467112f, 1.09069026f, 0.925033504f, 1.04460907f, 1.14240217f, 1.09154795f, 1.06191897f,
     // original auditorium: spruce, mahogany, maple x finger, pick, thumb
-    1.06208527f, 0.911738992f, 1.13105369f, 0.946095467f, 0.890060723f, 0.989159882f, 1.11809587f, 0.973804772f, 1.00540948f,
+    1.06208527f, 0.93456525f, 1.13105369f, 0.946095467f, 0.879156389f, 0.989159882f, 1.11809587f, 1.01239502f, 1.00540948f,
     // original dreadnought: spruce, mahogany, maple x finger, pick, thumb
-    1.0f, 0.876561344f, 0.953159213f, 0.979152441f, 0.872860909f, 0.990953445f, 1.02872813f, 0.908427894f, 1.05407572f,
+    1.0f, 0.878223218f, 0.953159213f, 0.979152441f, 0.950406492f, 0.990953445f, 1.02872813f, 0.878756724f, 1.05407572f,
     // original jumbo: spruce, mahogany, maple x finger, pick, thumb
-    0.987922907f, 0.800069094f, 0.955327153f, 0.987535059f, 0.863180459f, 0.962406576f, 1.00150084f, 0.815009415f, 1.0644511f
+    0.987922907f, 0.89744986f, 0.955327153f, 0.987535059f, 0.937745093f, 0.962406576f, 1.00150084f, 0.836358405f, 1.0644511f
 }};
 // The piezo's factor over constructionMicReference, on its own trim
 // (PiezoDesign::trim).
 inline constexpr std::array<float, 36> constructionPiezoTrim {{
     // original parlor: spruce, mahogany, maple x finger, pick, thumb
-    1.65916038f, 1.65816081f, 1.71487319f, 1.50732958f, 1.47731209f, 1.59950697f, 1.4012692f, 1.3463608f, 1.44145417f,
+    1.65916038f, 1.66895123f, 1.71487319f, 1.50732958f, 1.56959607f, 1.59950697f, 1.4012692f, 1.35311796f, 1.44145417f,
     // original auditorium: spruce, mahogany, maple x finger, pick, thumb
-    1.664976f, 1.80614948f, 1.944543f, 1.53425157f, 1.61469543f, 1.35770226f, 1.32537878f, 1.29353821f, 1.34390867f,
+    1.664976f, 1.80786018f, 1.944543f, 1.53425157f, 1.50109029f, 1.35770226f, 1.32537878f, 1.21995093f, 1.34390867f,
     // original dreadnought: spruce, mahogany, maple x finger, pick, thumb
-    1.40135217f, 1.52145755f, 1.3688755f, 1.34270847f, 1.38468421f, 1.3602041f, 1.10297132f, 1.07017422f, 1.05122781f,
+    1.40135217f, 1.62575628f, 1.3688755f, 1.34270847f, 1.41988931f, 1.3602041f, 1.10297132f, 1.14935366f, 1.05122781f,
     // original jumbo: spruce, mahogany, maple x finger, pick, thumb
-    1.82152092f, 1.71277118f, 1.83679855f, 1.37602377f, 1.39212179f, 1.33851731f, 1.191625f, 1.17240918f, 1.16590726f
+    1.82152092f, 1.79098726f, 1.83679855f, 1.37602377f, 1.46860341f, 1.33851731f, 1.191625f, 1.15370018f, 1.16590726f
 }};
 } // namespace acustra::detail

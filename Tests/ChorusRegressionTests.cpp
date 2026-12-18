@@ -108,11 +108,15 @@ int main()
     };
     // Re-observed after restoring free-hand 0.95 Pick position and -9.00 VU
     // Reason default output calibration (modulationDb remains < 0.25 dB << 2 dB).
+    // 1.9.83: the Pick column re-observed at the free hand's 60 mm (the
+    // owner's by-ear choice of 1.3.3's Pick, Docs/decisions.md 2026-12-18).
+    // The pluck-point comb moves the 5th and 8th partials; 1.9.63 to 1.9.80
+    // held 0.00237/0.000512 here at the same 60 mm. Finger and Thumb unchanged.
     constexpr Fixture fixtures[] {
-        { 0, 12, 5, { { 0.00135887, 0.000805358, 0.00150227 },
-                      { 0.00134801, 0.000794469, 0.00137871 } } },
-        { 3, 0, 8, { { 0.000338057, 0.000433820, 0.000207623 },
-                     { 0.000316743, 0.000435683, 0.000204283 } } }
+        { 0, 12, 5, { { 0.00135887, 0.0031565, 0.00150227 },
+                      { 0.00134801, 0.00306081, 0.00137871 } } },
+        { 3, 0, 8, { { 0.000338057, 0.000870159, 0.000207623 },
+                     { 0.000316743, 0.000836137, 0.000204283 } } }
     };
     for (const auto& fixture : fixtures)
     for (const double rate : { 48000.0, 96000.0 })

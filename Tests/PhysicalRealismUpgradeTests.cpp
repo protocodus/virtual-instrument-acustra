@@ -268,7 +268,15 @@ void testMechanismC_And_F_EngineBehaviorAndPassivity()
         };
         const double relPp = relativeShimmerAt(0.20f);
         const double relFf = relativeShimmerAt(0.95f);
-        expect(relFf > relPp + 6.0 && relFf > -28.0 && relFf < -10.0,
+        // The upper bound was set for the Pick at 141 mm (-15.4 dB there).
+        // The release displacement h is held at the stroke's own point, so
+        // the stroke's tension rise, EA h^2 (1/a + 1/(L - a)) / (2L), grows
+        // by (1/60 + 1/590) / (1/141 + 1/509) = 2.03 at 1.9.83's 60 mm and
+        // the shimmer's energy by its square, +6.15 dB: the bound moves with
+        // the geometry to -3.85 dB (measured -7.3 dB). The pp floor and the
+        // +6 dB nonlinear-growth requirement are unchanged.
+        constexpr double pickShimmerCeilingDb = -10.0 + 6.15;
+        expect(relFf > relPp + 6.0 && relFf > -28.0 && relFf < pickShimmerCeilingDb,
                "Mechanism F nonlinear shimmer failed pp->ff scaling: pp="
                    + std::to_string(relPp) + " dB, ff=" + std::to_string(relFf) + " dB");
 

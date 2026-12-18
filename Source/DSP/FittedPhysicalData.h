@@ -97,9 +97,16 @@ struct PhysicalCalibration
 };
 
 // Free-hand open plectrum strike distance ratio relative to Finger's 149 mm
-// reference (141 mm / 149 mm = 0.95 [reported]: Eastman E1D flat-top
-// Traube-Smith comb fit, Shop-approved 1.9.47).
-inline constexpr float pickFreeHandDistanceRatio = 0.95f;
+// reference. The Eastman E1D flat-top's Traube-Smith comb fit put the hand at
+// 141 mm (0.95, 1.9.47 to 1.9.82). At 141 mm a low string's pluck-point comb
+// puts its first notch near the 5th harmonic, so the Pick lost 4-6 dB at
+// 1-2 kHz and gained 2-3 dB under 250 Hz against released 1.3.3 (E2-E5,
+// velocity 0.7, octave shares): a hollow, top-and-bottom Pick. 2026-12-18, by
+// ear (Docs/decisions.md): from main 1.9.81, the wound-loss fix 1.9.82 and
+// released 1.3.3, the owner chose 1.3.3's Pick. The free hand strikes at the
+// anchored hand's 60 mm, 1.3.3's value; the octave shares then stand within
+// 1.6 dB of 1.3.3's from 62 Hz to 15 kHz.
+inline constexpr float pickFreeHandDistanceRatio = 0.40f;
 // Palm-anchored plectrum strike distance ratio relative to Finger's 149 mm
 // reference (60 mm / 149 mm = 0.40 [reported]: hypothenar heel anchored on
 // saddle to thumb-index pinch span when palm-muting, 1.3.3 / 1.9.63).
