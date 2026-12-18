@@ -772,9 +772,10 @@ void testIdleOutputsAreExactSilence()
 }
 
 // The cost, per 64-frame block of a ringing six-string chord re-plucked every
-// half second: Main alone and Main with the Piezo output, interleaved,
-// best of several passes. Printed for the record; the gate is loose so a
-// busy machine cannot fail it, while a second render pass would.
+// half second: Main alone and Main with the Piezo output, interleaved in A/B
+// and B/A pairs across repeats, checked by the median paired ratio so CPU core
+// migrations on a single pass cannot skew independent minimums, while a second
+// render pass still doubles every pair.
 void testCost()
 {
     constexpr double rate = 48000.0;
@@ -803,16 +804,37 @@ void testCost()
             std::chrono::steady_clock::now() - start).count() / blocks;
         return std::isfinite(sink) ? micros : 0.0;
     };
-    double plain = 1.0e30, withBuses = 1.0e30;
-    for (int repeat = 0; repeat < 9; ++repeat)
+    (void) pass(false);
+    (void) pass(true);
+    std::array<double, 9> plains {}, withBusesList {}, ratios {};
+    for (std::size_t repeat = 0; repeat < ratios.size(); ++repeat)
     {
-        plain = std::min(plain, pass(false));
-        withBuses = std::min(withBuses, pass(true));
+        double plainSample = 0.0;
+        double withBusesSample = 0.0;
+        if ((repeat & 1U) == 0U)
+        {
+            plainSample = pass(false);
+            withBusesSample = pass(true);
+        }
+        else
+        {
+            withBusesSample = pass(true);
+            plainSample = pass(false);
+        }
+        plains[repeat] = plainSample;
+        withBusesList[repeat] = withBusesSample;
+        ratios[repeat] = withBusesSample / plainSample;
     }
-    std::cout << "Cost per 64-frame block, six ringing strings: Main "
-              << plain << " us, Main + Piezo " << withBuses << " us ("
-              << 100.0 * (withBuses / plain - 1.0) << "%)\n";
-    expect(withBuses < 1.25 * plain,
+    std::sort(plains.begin(), plains.end());
+    std::sort(withBusesList.begin(), withBusesList.end());
+    std::sort(ratios.begin(), ratios.end());
+    const double plain = plains[plains.size() / 2];
+    const double withBuses = withBusesList[withBusesList.size() / 2];
+    const double medianRatio = ratios[ratios.size() / 2];
+    std::cout << "Cost per 64-frame block, six ringing strings: median Main "
+              << plain << " us, Main + Piezo " << withBuses
+              << " us (median paired ratio " << 100.0 * (medianRatio - 1.0) << "%)\n";
+    expect(medianRatio < 1.25,
            "rendering the Piezo output costs more than a quarter of Main");
 }
 } // namespace

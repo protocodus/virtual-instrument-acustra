@@ -39,6 +39,20 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.81 — 2026-12-18 — ProtocodusDSP v0.105.0 update and DSP verification
+
+- Updated `External/ProtocodusDSP` to `58bc6e2` (`v0.105.0`+HEAD). Audio output
+  across all eight 48 kHz preset demos remains bit-for-bit identical to
+  `1.9.80`, with `-1.5 dBFS` output ceilings (`0.841` peak), calibration, and
+  master tuning (`0.036 cents` worst rendered H1 error) unchanged.
+- Hardened `Tests/OutputBusTests.cpp` (`testCost`) to pair `Main` and
+  `Main + Piezo` renders in alternating `A/B, B/A` repeats and gate on the
+  median paired ratio (`< 1.25x`), avoiding P/E-core migration skew between
+  independent minimums without changing the 25% overhead threshold.
+- Verified Release (`132/132`), ASan+UBSan+`float-cast-overflow` (`129/129`),
+  Scalar-lane (`132/132`), and freestanding `-fno-builtin` `arm64`/`x86_64`
+  (`12/12`) symbol/relocation gates.
+
 ### 1.9.80 — 2026-12-16 — A brighter Pick
 
 - The plectrum lets go of the string more sharply, the owner's choice from
