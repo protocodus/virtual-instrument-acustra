@@ -39,6 +39,14 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.82 — 2026-12-18 — The Pick stops ringing metallic
+
+- The wound strings (E, A, D, G) lose their highs at released 1.3.3's rate
+  again. 1.9.81 had given them the bare core wire's much lower loss, so a
+  picked note's 6–20 kHz rang about 15 dB over 1.3.3 for the first quarter
+  second, heard as a metallic, top-heavy Pick. Picked notes are back within
+  1 dB of 1.3.3 there; the attack itself is unchanged.
+
 ### 1.9.81 — 2026-12-18 — ProtocodusDSP v0.105.0 update and DSP verification
 
 - Updated `External/ProtocodusDSP` to `58bc6e2` (`v0.105.0`+HEAD). Audio output
