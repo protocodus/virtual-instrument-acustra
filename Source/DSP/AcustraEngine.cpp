@@ -171,7 +171,7 @@ constexpr float radiationReferenceGain = 18.0f;
 // reference rises by that much and a session keeps the loudness it had.
 // Each construction and Picking is levelled on top of it
 // (outputReferenceFor, ConstructionLoudnessData.h).
-constexpr float stringsReference = 2.97615814f;
+constexpr float stringsReference = 2.8060441f;
 // The share of a pluck's energy released normal to the soundboard at a Touch,
 // sin^2 of the release angle from the top, with a pluck's own turn of that
 // angle in radians; initialisePluck says where both come from.
@@ -10232,6 +10232,7 @@ ACUSTRA_FORCED_INLINE float AcustraEngine::renderStringAxialForce(Voice& voice, 
     {
         axial.lastTensionNewtons = 0.0f;
         axial.shimmerDcState = 0.0f;
+        axial.modForceDcState = 0.0f;
         return 0.0f;
     }
     if (driven)
@@ -11314,14 +11315,14 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 && (voice.played || voice.stringAxialForce.ringing))
             {
                 // Mechanism F: Axial-tension-modulated normal bridge force
-                // ((T_0 + dT_axial) * dy/dx) + wave-impedance 2nd-harmonic
-                // saddle break-angle shimmer [derived] (Morse & Ingard 1968
-                // Sec. 14.3; Bank & Sujbert 2005; Woodhouse 2004):
-                // Longitudinal radiation impedance Z_L = sqrt(mu * E * A) driven
-                // by reflected transverse kink axial speed v_L = c_T * s_inc^2
-                // (with s_inc = F_saddle / (2 * T_0) and Z_L * c_T = sqrt(E*A*T_0))
-                // produces dT_local = 0.25 * sqrt(E*A*T_0) * (F_n^2 + F_p^2)/T_0^2,
-                // high-passed at 16 Hz (releaseStepPole_) for zero net impulse.
+                // ((T_0 + dT_axial) * dy/dx) + Kirchhoff-Carrier 2nd-harmonic
+                // saddle break-angle shimmer [derived] (Bank & Sujbert 2005;
+                // Woodhouse 2004; Kemp 2023):
+                // Local dynamic tension modulation scales with finite-string
+                // axial stiffness EA * (dy/dx)^2:
+                //   dT_local = 0.125 * E * A * ((F_n^2 + F_p^2) / T_0^2),
+                // and both local tension and nonlinear bridge modulation pass
+                // through the 16 Hz (releaseStepPole_) DC blocker for zero DC.
                 const float staticTension = voice.tensionNewtons > 0.0f
                     ? voice.tensionNewtons : fallbackVoiceTension(voice);
                 if (staticTension > 1.0f && newtonScale > 0.0f)
@@ -11331,8 +11332,7 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                     const float invT0 = 1.0f / staticTension;
                     const float slopeSquared = (fnN * fnN + fpN * fpN) * (invT0 * invT0);
                     const float axialStiffness = std::max(stringAxialRigidity(string), staticTension);
-                    const float localTensionN = 0.25f
-                        * math::Sqrt(axialStiffness * staticTension) * slopeSquared;
+                    const float localTensionN = 0.125f * axialStiffness * slopeSquared;
                     auto& dcState = voice.stringAxialForce.shimmerDcState;
                     const float acLocalTensionN = localTensionN - dcState;
                     dcState = releaseStepPole_ * dcState + (1.0f - releaseStepPole_) * localTensionN;
@@ -11342,7 +11342,12 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                         + acLocalTensionN;
                     const float modFraction = clamp(totalDeltaTensionN * invT0, -0.5f, 0.5f);
                     const float breakShimmerForce = -breakAngleProjection * acLocalTensionN * invNewtonScale;
-                    const float modForce = breakShimmerForce + modFraction * saddleNormalForce;
+                    const float rawModForce = breakShimmerForce + modFraction * saddleNormalForce;
+                    auto& modDc = voice.stringAxialForce.modForceDcState;
+                    const float modForce = rawModForce - modDc;
+                    modDc = releaseStepPole_ * modDc + (1.0f - releaseStepPole_) * rawModForce;
+                    if (math::Abs(modDc) < 1.0e-20f && rawModForce == 0.0f)
+                        modDc = 0.0f;
                     if (math::IsFinite(modForce) && modForce != 0.0f)
                     {
                         axialBodyForce += modForce;

@@ -268,7 +268,7 @@ void testMechanismC_And_F_EngineBehaviorAndPassivity()
         };
         const double relPp = relativeShimmerAt(0.20f);
         const double relFf = relativeShimmerAt(0.95f);
-        expect(relFf > relPp + 6.0 && relFf > -60.0 && relFf < -15.0,
+        expect(relFf > relPp + 6.0 && relFf > -28.0 && relFf < -10.0,
                "Mechanism F nonlinear shimmer failed pp->ff scaling: pp="
                    + std::to_string(relPp) + " dB, ff=" + std::to_string(relFf) + " dB");
 

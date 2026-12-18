@@ -109,14 +109,15 @@ inline constexpr float originalMidBandLevelDb = 0.5263f;
 // generated tables, so it takes this level instead, which puts the
 // default's mono microphone on the target the other cells are levelled to.
 // -1.0 dB, as a gain.
-inline constexpr float originalMonoLevelGain = 0.881190896f;
+inline constexpr float originalMonoLevelGain = 0.897095144f;
 
-// Two-microphone spaced-average interference bound on the 500/1000/1400 Hz
-// studio contour peaks [estimate]: recovers presence clarity across 1-2.5 kHz
-// (together with 300 Hz-3 kHz TypicalRadiation power conservation) while
-// bounding 500/1000/1400 Hz peaks at +-2.80 dB so Parlor D#5 high-E H2/H1 stays
-// < +6.0 dB in sustain and < -1.0 dB in tail (combined octave contrast < 7.0 dB).
-inline constexpr float originalMidContourLimitDb = 2.80f;
+// Two-microphone spaced-average interference bounds on the 500/1000/1400 Hz
+// studio contour peaks: keep the 500 Hz cut bounded at -2.60 dB (avoiding
+// 622 Hz fundamental scooping on Parlor D#5) while restoring positive presence
+// ceiling to +3.28 dB [estimate] (leaving 1000 Hz +3.28 dB 100% unclamped and
+// recovering 1.25-2.5 kHz Finger/Thumb clarity with Parlor D#5 H2/H1 < +6.0 dB).
+inline constexpr float originalMidCutLimitDb = 2.60f;
+inline constexpr float originalMidContourLimitDb = 3.28f;
 
 constexpr CaptureVoicingSection balancedOriginalCaptureSection(
     CaptureVoicingSection section) noexcept
@@ -131,7 +132,7 @@ constexpr CaptureVoicingSection balancedOriginalCaptureSection(
         section.gainDb += originalAirPeakAdjustmentDb;
     else if (section.kind == CaptureVoicingKind::Peak && section.frequencyHz >= 500.0f
              && section.frequencyHz <= 1400.0f)
-        section.gainDb = std::clamp(section.gainDb, -originalMidContourLimitDb,
+        section.gainDb = std::clamp(section.gainDb, -originalMidCutLimitDb,
                                     originalMidContourLimitDb);
     return section;
 }

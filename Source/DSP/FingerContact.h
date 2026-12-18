@@ -58,19 +58,41 @@ inline constexpr double kFleshDampingTauSeconds = 0.010;
 inline constexpr double kMaxPlectrumHoldSeconds = 0.015;
 inline constexpr double kPlectrumDampingTauSeconds = 0.007; // [sibling]
 
+// Preparatory flesh-pad hold ceiling (30 ms [estimate], within Chadefaux et al.
+// 56 ms range) and rate taper: full viscoelastic hold engages on rapid tremolo
+// and repeated strokes (<= 100 ms inter-onset), tapering smoothly to a gentle
+// 6% tactile seating touch by 320 ms so slow melodic arpeggios keep open HF ring
+// while preserving audible re-pluck contact damping.
+inline constexpr double kRapidRepeatHoldSeconds = 0.030;
+inline constexpr double kRapidRepeatFullSeconds = 0.100;
+inline constexpr double kRapidRepeatSlowSeconds = 0.320;
+inline constexpr double kSlowPhraseResidualWeight = 0.06;
+
 [[nodiscard]] inline double repluckViscoelasticHold(
     bool plectrum, double elapsedSeconds, float engagement) noexcept
 {
     if (!protocodus::dsp::math::IsFinite(elapsedSeconds) || !(elapsedSeconds > 0.0)
         || !protocodus::dsp::math::IsFinite(engagement) || !(engagement > 0.0f))
         return 0.0;
-    const double clampedEngagement = std::clamp(static_cast<double>(engagement), 0.0, 1.0);
+    double rateWeight = kSlowPhraseResidualWeight;
+    if (elapsedSeconds <= kRapidRepeatFullSeconds)
+        rateWeight = 1.0;
+    else if (elapsedSeconds < kRapidRepeatSlowSeconds)
+    {
+        const double t = (elapsedSeconds - kRapidRepeatFullSeconds)
+            / (kRapidRepeatSlowSeconds - kRapidRepeatFullSeconds);
+        const double smooth = 1.0 - t * t * (3.0 - 2.0 * t);
+        rateWeight = kSlowPhraseResidualWeight
+            + (1.0 - kSlowPhraseResidualWeight) * smooth;
+    }
+    const double clampedEngagement = std::clamp(static_cast<double>(engagement), 0.0, 1.0)
+        * rateWeight;
     if (plectrum)
     {
         const double held = std::min(kMaxPlectrumHoldSeconds, elapsedSeconds);
         return (held / kPlectrumDampingTauSeconds) * clampedEngagement;
     }
-    const double held = std::min(kMaxFingerHoldSeconds, elapsedSeconds);
+    const double held = std::min(kRapidRepeatHoldSeconds, elapsedSeconds);
     return (held / kFleshDampingTauSeconds) * clampedEngagement;
 }
 
