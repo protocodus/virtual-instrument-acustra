@@ -2870,6 +2870,7 @@ void AcustraEngine::prepare(double sampleRate, int)
 void AcustraEngine::reset() noexcept
 {
     resetSoundState();
+    dampHold_ = false;
     palmMute_ = targetPalmMute_;
     pitchBendSemitones_.fill(0.0f);
     mpeTimbre_.fill(-1.0f);
@@ -2970,6 +2971,7 @@ void AcustraEngine::resetSoundState() noexcept
     idleQuietSamples_ = 0;
     idleFlushed_ = true;
     idleFlushHeld_ = false;
+    muteIdleSamples_ = 0;
     guitarNoises_.clear();
     resetPiezo();
     micDelayLeft_.fill(0.0f);
@@ -2981,6 +2983,7 @@ void AcustraEngine::resetSoundState() noexcept
     room_.Reset();
     for (auto& voice : voices_)
     {
+        voice.muteIdleDamping = 1.0f;
         voice.axialContactArrivals.clear();
         voice.stringAxialForce.clear();
         voice.releaseStepAge = -1;
@@ -8722,6 +8725,8 @@ void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
     {
         // The pluck's own release state is the finger's from the start.
         beginMutedStroke(voice);
+        if (dampHold_)
+            dampVoice(voice, 0.055f, false);
         return;
     }
     if (voice.releaseAfterPluck)
@@ -8732,6 +8737,8 @@ void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
         if (immediate && !voice.pedalHeld)
             beginRelease(voice, stringIndex);
     }
+    if (dampHold_)
+        dampVoice(voice, 0.055f, false);
 }
 
 int AcustraEngine::strumDelaySamples(int stringRank, float velocity,
@@ -9114,6 +9121,69 @@ void AcustraEngine::setSustainHold(bool hold) noexcept
         return;
     for (int string = 0; string < stringCount; ++string)
         letGoUnlessPedalled(voices_[static_cast<std::size_t>(string)], string);
+}
+
+void AcustraEngine::dampVoice(Voice& voice, float t60Seconds,
+                              bool cancelPending) noexcept
+{
+    voice.pluckDelay = 0;
+    voice.repluckPending = false;
+    voice.repluckContactPending = false;
+    voice.releaseAfterPluck = false;
+    voice.pedalHeldAtKeyUp = false;
+    voice.pedalReleasedBeforePluck = false;
+    voice.heldShapeOwners = 0u;
+    voice.ownerCount = 0;
+    freezeMemberPitchBend(voice);
+    voice.keyDown = false;
+    voice.pedalHeld = false;
+    voice.releaseJoinPending = false;
+    voice.releaseJoinRemainingBeats = 0.0;
+    voice.releaseVelocity = -1.0f;
+    if (cancelPending && voice.contactTravelEnabled)
+        voice.excitationEnvelope = 0.0f;
+    voice.releaseSeconds = voice.releaseSeconds > 0.0f
+        ? std::min(t60Seconds, voice.releaseSeconds) : t60Seconds;
+    voice.releaseDamping = handDamping(voice.releaseSeconds, loopFundamental(voice));
+    const int handBack = static_cast<int>(
+        (voice.releaseSeconds + 0.055f) * static_cast<float>(sampleRate_));
+    voice.returnSamples = voice.returnSamples > 0
+        ? std::min(handBack, voice.returnSamples) : handBack;
+    if (voice.tailActive)
+    {
+        const float tailFrequency = voice.tailHandFrequency > 0.0f
+            ? voice.tailHandFrequency : loopFundamental(voice);
+        voice.tailDamping = std::min(
+            voice.tailDamping, handDamping(t60Seconds, tailFrequency));
+    }
+    beginGestureDamping(voice);
+}
+
+void AcustraEngine::dampAllStrings(float t60Seconds) noexcept
+{
+    muteIdleSamples_ = static_cast<int>(0.16 * sampleRate_);
+    anticipations_.fill({});
+    hand_.fill({});
+    for (auto& voice : voices_)
+    {
+        voice.muteIdleDamping = handDamping(t60Seconds, tunedMidiFrequency(voice.openMidi));
+        if (voice.played)
+            dampVoice(voice, t60Seconds, true);
+    }
+}
+
+void AcustraEngine::setDampHold(bool hold) noexcept
+{
+    if (dampHold_ == hold)
+        return;
+    dampHold_ = hold;
+    if (!prepared_)
+        return;
+    if (hold)
+        dampAllStrings(0.055f);
+    else
+        muteIdleSamples_ = std::min(muteIdleSamples_,
+                                    static_cast<int>(0.02 * sampleRate_));
 }
 
 void AcustraEngine::letGoUnlessPedalled(Voice& voice, int stringIndex) noexcept
@@ -10904,6 +10974,9 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
         SaddleDrive saddle {};
         float axialBodyForce = 0.0f, axialBodyMoment = 0.0f, axialPiezoForce = 0.0f;
         const float saddleHeight = saddleHeightRatio();
+        const bool muteIdleStrings = dampHold_ || muteIdleSamples_ > 0;
+        if (muteIdleSamples_ > 0)
+            --muteIdleSamples_;
         for (int string = 0; string < stringCount; ++string)
         {
             auto& voice = voices_[static_cast<std::size_t>(string)];
@@ -10916,10 +10989,11 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
             }
             if (voice.releaseJoinPending)
                 processPendingRelease(voice, string);
-            float releaseGain = (voice.keyDown || voice.pedalHeld
-                                 || voice.releaseJoinPending
-                                 || voice.releaseAfterPluck || !voice.played)
-                ? 1.0f : voice.releaseDamping;
+            const float releaseGain = !voice.played
+                ? (muteIdleStrings ? voice.muteIdleDamping : 1.0f)
+                : ((voice.keyDown || voice.pedalHeld
+                    || voice.releaseJoinPending
+                    || voice.releaseAfterPluck) ? 1.0f : voice.releaseDamping);
             // A bend is a tension change, so the port this string presents
             // moves with it. The junction sums impedances every sample and a
             // whole-tone bend moves this one by 12%; followed at the delay's

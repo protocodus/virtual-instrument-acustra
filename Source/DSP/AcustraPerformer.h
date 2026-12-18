@@ -107,6 +107,8 @@ public:
     enum class StrokeMode { Automatic, Down, Up, Keys };
     static constexpr double strumAlternationBeats = 0.75;
     static constexpr double strumRestSeconds = 2.0;
+    static constexpr int keyswitchUniversalSustain = 19; // G-1
+    static constexpr int keyswitchDamp = 20;             // G#-1
     static constexpr int keyswitchDownstroke = 24; // C0
     static constexpr int keyswitchUpstroke = 25;   // C#0
     static constexpr int keyswitchAutomatic = 26;  // D0
@@ -138,7 +140,8 @@ public:
     }
     [[nodiscard]] static constexpr bool isKeyswitch(int note) noexcept
     {
-        return (note >= keyswitchDownstroke && note <= keyswitchSustain)
+        return note == keyswitchUniversalSustain || note == keyswitchDamp
+            || (note >= keyswitchDownstroke && note <= keyswitchSustain)
             || isStrumKey(note);
     }
     // The keyswitches' effect, for a front end's own control; it takes
@@ -209,6 +212,19 @@ public:
     // Effective sustain for a front end's indicator, including any CC64
     // pedal, the panel switch and the backup keyswitch.
     [[nodiscard]] bool isSustainActive() const noexcept;
+    // Damp, the momentary hand choke (AcustraEngine::setDampHold): damps all
+    // ringing and sustained strings while pressed, independently of panel vs.
+    // G#-1 keyswitch inputs. Reset/prepare clears the keyswitch hold.
+    void setDampHold(bool hold) noexcept;
+    void setKeyswitchDamp(bool hold) noexcept;
+    [[nodiscard]] bool isKeyswitchDampEnabled() const noexcept
+    {
+        return keyswitchDamp_;
+    }
+    [[nodiscard]] bool isHoldingDamp() const noexcept
+    {
+        return engine_.isDampHeld();
+    }
     // Everything the host must be told: the engine's complete prepared
     // output latency plus the optional event-holding windows.
     [[nodiscard]] int latencySamples() const noexcept
@@ -465,6 +481,8 @@ private:
     bool gatherChords_ { false };
     bool panelSustainHold_ { false };
     bool keyswitchSustain_ { false };
+    bool panelDampHold_ { false };
+    bool keyswitchDamp_ { false };
     double sampleRate_ { 48000.0 };
     std::int64_t processedSamples_ { 0 };
     std::int64_t lastStrokeSample_ { -1 };

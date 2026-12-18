@@ -1799,6 +1799,99 @@ void testMasterTuneSurvivesPrepareAndReset()
 // and control-rate state (here a vibrato started while asleep) run on; a
 // struck note resumes it at its sample, and the whole run is bit for bit
 // the run of an engine that never slept.
+void testUniversalSustainAndDampKeyswitchesAndHold()
+{
+    const auto renderRms = [](Performer& p, double seconds)
+    {
+        const int total = static_cast<int>(seconds * 48000.0);
+        std::array<float, 64> l {}, r {};
+        double sum = 0.0;
+        for (int done = 0; done < total; done += 64)
+        {
+            const int n = std::min(64, total - done);
+            p.process(l.data(), r.data(), n);
+            for (int i = 0; i < n; ++i)
+                sum += static_cast<double>(l[static_cast<std::size_t>(i)]) * l[static_cast<std::size_t>(i)]
+                     + static_cast<double>(r[static_cast<std::size_t>(i)]) * r[static_cast<std::size_t>(i)];
+        }
+        return std::sqrt(sum / std::max(1, 2 * total));
+    };
+
+    auto performer = std::make_unique<Performer>();
+    performer->prepare(48000.0, 64);
+
+    // Silent keyswitches on an already-silent engine produce zero audio.
+    performer->beginBlock(nullptr, nullptr, 0);
+    std::array<float, 64> l {}, r {};
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, Performer::keyswitchUniversalSustain, 100);
+    performer->noteOff(1, 1, Performer::keyswitchUniversalSustain, 64);
+    performer->noteOn(2, 1, Performer::keyswitchDamp, 100);
+    performer->noteOff(3, 1, Performer::keyswitchDamp, 64);
+    performer->endBlock();
+    expect(performer->isSustainActive(), "G-1 did not toggle sustain on");
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, Performer::keyswitchUniversalSustain, 100);
+    performer->endBlock();
+    expect(!performer->isSustainActive(), "second G-1 did not toggle sustain off");
+    expect(renderRms(*performer, 0.05) == 0.0, "G-1 or G#-1 sounded on a silent engine");
+
+    // Chord held by Sustain (G-1) rings; pressing G#-1 damps it dramatically,
+    // releasing G#-1 allows subsequent notes to ring freely.
+    performer->reset();
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, Performer::keyswitchUniversalSustain, 100);
+    for (int n : { 40, 47, 52, 56, 59, 64 })
+        performer->noteOn(1, 1, n, 100);
+    performer->endBlock();
+    renderRms(*performer, 0.15);
+    performer->beginBlock(l.data(), r.data(), 64);
+    for (int n : { 40, 47, 52, 56, 59, 64 })
+        performer->noteOff(0, 1, n, 64);
+    performer->endBlock();
+    const double sustainedRms = renderRms(*performer, 0.15);
+    expect(sustainedRms > 1.0e-3, "sustained chord under G-1 died prematurely");
+
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, Performer::keyswitchDamp, 100);
+    performer->endBlock();
+    expect(performer->isHoldingDamp() && performer->isKeyswitchDampEnabled(),
+           "G#-1 did not engage damp");
+    renderRms(*performer, 0.18);
+    const double dampedRms = renderRms(*performer, 0.10);
+    expect(dampedRms < sustainedRms * 0.05, "G#-1 did not damp sustained strings to silence");
+
+    // A note struck while Damp is held is deadened; releasing lifts the hand cleanly.
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, 52, 100);
+    performer->endBlock();
+    renderRms(*performer, 0.18);
+    const double struckWhileDamped = renderRms(*performer, 0.10);
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOff(0, 1, 52, 64);
+    performer->noteOn(0, 1, Performer::keyswitchDamp, 0);
+    performer->endBlock();
+    expect(!performer->isHoldingDamp(), "G#-1 Note-Off did not release damp");
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, 52, 100);
+    performer->endBlock();
+    renderRms(*performer, 0.18);
+    const double openAfterRelease = renderRms(*performer, 0.10);
+    expect(struckWhileDamped < openAfterRelease * 0.15,
+           "note struck under Damp rang like an open note or lifting Damp failed");
+
+    // Panel Damp independence & panic reset.
+    performer->setDampHold(true);
+    performer->beginBlock(l.data(), r.data(), 64);
+    performer->noteOn(0, 1, Performer::keyswitchDamp, 100);
+    performer->endBlock();
+    performer->reset();
+    expect(!performer->isKeyswitchDampEnabled() && performer->isHoldingDamp(),
+           "reset failed to clear G#-1 while keeping panel damp hold");
+    performer->setDampHold(false);
+    expect(!performer->isHoldingDamp(), "panel damp hold did not lift");
+}
+
 void testASuspendedEngineKeepsTime()
 {
     constexpr double rate = 48000.0;
@@ -2008,6 +2101,7 @@ int main()
     testChordWindowIsPerChannel();
     testMpeZoneChangeClearsHeldKeysAndVibrato();
     testASuspendedEngineKeepsTime();
+    testUniversalSustainAndDampKeyswitchesAndHold();
 
     if (failures != 0)
     {

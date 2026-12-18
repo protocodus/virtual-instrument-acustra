@@ -426,6 +426,11 @@ public:
     // channel layout; off is an exact no-op.
     void setSustainHold(bool hold) noexcept;
     [[nodiscard]] bool isSustainHeld() const noexcept { return sustainHold_; }
+    // Momentary multi-string hand choke: pressing damps all ringing and
+    // sustained strings cleanly with natural hand contact; holding keeps the
+    // hand across all strings until released.
+    void setDampHold(bool hold) noexcept;
+    [[nodiscard]] bool isDampHeld() const noexcept { return dampHold_; }
     // Continuous bridge-hand damping, 0 open to 1 fully muted. Exposed as a
     // controller rather than a panel control: it is a playing pressure, and
     // zero is an exact no-op.
@@ -1359,6 +1364,7 @@ private:
         VoiceConfigurationKey referencePickConfigurationKey {};
         float level { 0.0f };
         float releaseDamping { 1.0f };
+        float muteIdleDamping { 1.0f };
         // The hand's T60 for the release under way (beginRelease), from
         // which releaseDamping follows the loop's period; zero when none.
         float releaseSeconds { 0.0f };
@@ -1667,6 +1673,8 @@ private:
                     bool sustained, float releaseVelocity = -1.0f,
                     bool immediateRelease = false) noexcept;
     void captureTail(Voice& voice) noexcept;
+    void dampVoice(Voice& voice, float t60Seconds, bool cancelPending) noexcept;
+    void dampAllStrings(float t60Seconds) noexcept;
     float chordRepluckEngagement(const Voice& voice, int stringIndex, float position,
                                  float velocity, float openLength) const noexcept;
     // Remove the contact-coupled static displacement from a retained wave.
@@ -2051,6 +2059,8 @@ private:
     float palmMute_ { 0.0f };
     float targetPalmMute_ { 0.0f };
     float palmMuteSmoothing_ { 0.5f };
+    int muteIdleSamples_ {};
+    bool dampHold_ { false };
     // An idle instrument settles on a rounding-level residue (about 1e-12 at
     // the output) that its strings and bridge hold between them; after
     // idleFlushSeconds with nothing let go or about to sound and everything
