@@ -1967,6 +1967,65 @@ void testDampKeyswitchIsLetGoAsAKey()
     expect(!performer->isHoldingDamp(), "setKeyswitchDamp(false) did not lift Damp");
 }
 
+// Shared by the damp-hold state tests: plays a choked chord under the panel's
+// Damp, applies `interrupt` with the hold still on, strikes E3 and returns its
+// level 0.1-1 s after the pluck (the damped note's residue and whatever the
+// idle strings take up from the body).
+template <typename Interrupt>
+double dampedNoteTail(Interrupt&& interrupt)
+{
+    auto performer = std::make_unique<Performer>();
+    performer->prepare(48000.0, 64);
+    std::array<float, 64> l {}, r {};
+    const auto send = [&](auto&& event)
+    {
+        performer->beginBlock(l.data(), r.data(), 64);
+        event();
+        performer->endBlock();
+    };
+    const auto run = [&](int blocks, int from)
+    {
+        double sum = 0.0;
+        int count = 0;
+        for (int block = 0; block < blocks; ++block)
+        {
+            performer->process(l.data(), r.data(), 64);
+            if (block < from)
+                continue;
+            for (const float sample : l)
+                sum += static_cast<double>(sample) * sample;
+            count += 64;
+        }
+        return count > 0 ? std::sqrt(sum / count) : 0.0;
+    };
+    send([&] { for (const int note : { 40, 45, 50, 55, 59, 64 }) performer->noteOn(0, 1, note, 110); });
+    run(375, 375);
+    performer->setDampHold(true);
+    run(200, 200);
+    interrupt(*performer, send);
+    send([&] { performer->noteOn(0, 1, 52, 127); });
+    return run(750, 75);
+}
+
+// All Sound Off, or an MPE zone change, on an engine with nothing sounding
+// clears its sound state; the Damp still held must go on muting the idle
+// strings. Before 1.9.85 the clear left them open for the rest of the hold,
+// and a note struck under it rang on in them: here 1.9x (5.6 dB) the level
+// of the same note under an uninterrupted hold, 1.02x after the fix.
+void testSoundOffKeepsTheDampHandOnIdleStrings()
+{
+    const double held = dampedNoteTail([](Performer&, auto&&) {});
+    const double afterSoundOff = dampedNoteTail([](Performer& performer, auto&& send)
+    {
+        send([&] { performer.controlChange(0, 1, 120, 0); });
+        expect(performer.engine().getActiveVoiceCount() == 0,
+               "the choked chord was still active at All Sound Off");
+    });
+    expect(afterSoundOff < 1.25 * held,
+           "All Sound Off under Damp left the idle strings open: "
+               + std::to_string(afterSoundOff) + " against " + std::to_string(held));
+}
+
 // AcustraEngine::suspend, as a front end that sleeps uses it through the
 // player (the plug-in's processBlock). It is refused while a string is
 // played, and while the released chord's residue rings, however quietly,
@@ -2186,6 +2245,7 @@ int main()
     testASuspendedEngineKeepsTime();
     testUniversalSustainAndDampKeyswitchesAndHold();
     testDampKeyswitchIsLetGoAsAKey();
+    testSoundOffKeepsTheDampHandOnIdleStrings();
 
     if (failures != 0)
     {

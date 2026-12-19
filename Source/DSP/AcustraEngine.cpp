@@ -149,6 +149,9 @@ constexpr float noteDetuneRangeCents = 20.0f;
 // owner chose these half-widths by ear (Docs/decisions.md, 2026-10-20).
 constexpr float frettingPitchHalfWidthCents = 3.0f;
 constexpr float openPitchHalfWidthCents = 1.0f;
+// The Damp hold's hand (setDampHold): the T60 it puts on every string it
+// touches, sounding or idle, for as long as it is held.
+constexpr float dampHoldSeconds = 0.055f;
 // The dislocation Q of an isolated plain steel string, constant over the
 // audio band, fitted by Paté et al. (Sec. III.D) to a d'Addario G string's
 // measured partial Qs from 200 Hz to 1 kHz (constantLossSection).
@@ -2983,7 +2986,10 @@ void AcustraEngine::resetSoundState() noexcept
     room_.Reset();
     for (auto& voice : voices_)
     {
-        voice.muteIdleDamping = 1.0f;
+        // Clearing the sound does not lift a Damp still held: the idle
+        // strings stay under its hand, as dampAllStrings put them.
+        voice.muteIdleDamping = dampHold_
+            ? handDamping(dampHoldSeconds, tunedMidiFrequency(voice.openMidi)) : 1.0f;
         voice.axialContactArrivals.clear();
         voice.stringAxialForce.clear();
         voice.releaseStepAge = -1;
@@ -8728,7 +8734,7 @@ void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
         // The pluck's own release state is the finger's from the start.
         beginMutedStroke(voice);
         if (dampHold_)
-            dampVoice(voice, 0.055f, false);
+            dampVoice(voice, dampHoldSeconds, false);
         return;
     }
     if (voice.releaseAfterPluck)
@@ -8740,7 +8746,7 @@ void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
             beginRelease(voice, stringIndex);
     }
     if (dampHold_)
-        dampVoice(voice, 0.055f, false);
+        dampVoice(voice, dampHoldSeconds, false);
 }
 
 int AcustraEngine::strumDelaySamples(int stringRank, float velocity,
@@ -9182,7 +9188,7 @@ void AcustraEngine::setDampHold(bool hold) noexcept
     if (!prepared_)
         return;
     if (hold)
-        dampAllStrings(0.055f);
+        dampAllStrings(dampHoldSeconds);
     else
         muteIdleSamples_ = std::min(muteIdleSamples_,
                                     static_cast<int>(0.02 * sampleRate_));

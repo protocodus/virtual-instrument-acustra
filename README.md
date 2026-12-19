@@ -49,6 +49,9 @@ long per-version notes are in the
 - The piezo now hears the string's tension rise pressing on the saddle, as
   the body already did; before, only the microphones carried it. It is
   about 58 dB under the note on a hard low E, so the piezo sounds the same.
+- All Sound Off, or an MPE zone change, while Damp is held now leaves the
+  idle strings under the hand. Before, they were let go for the rest of the
+  hold, and a note struck under it rang on in them about twice as loud.
 
 ### 1.9.84 — 2026-12-18 — No doubled string tension at the saddle
 
