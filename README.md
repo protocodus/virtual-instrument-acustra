@@ -47,7 +47,7 @@ long per-version notes are in the
   strings, and every later note died at once, about 37 dB down, until a
   reset. Held on two channels, it now lifts only when both let go.
 - The piezo now hears the string's tension rise pressing on the saddle, as
-  the body has since 1.9.81; before, only the microphones carried it. It is
+  the body already did; before, only the microphones carried it. It is
   about 58 dB under the note on a hard low E, so the piezo sounds the same.
 
 ### 1.9.84 — 2026-12-18 — No doubled string tension at the saddle
