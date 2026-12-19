@@ -1839,6 +1839,12 @@ separates verified errors from accepted approximations.
   chord's first block (`Docs/benchmarks/cpu-pass-2026-11-16.md`). 1.9.62's
   two cells, chosen by ear, take another 11-13%, and a first-time chord's
   worst block still stands at 21-26% of its period in the stress phrases.
+  At 1.9.85, measured per block of calling-thread CPU at 48 kHz, the demos'
+  worst blocks are 10.4-12.0% and the stress phrases' 14.0-16.7%, all of
+  them blocks where new notes start; a held block is 5.5-5.8%. About two
+  thirds of a first chord's setup is the dispersion fit, solved afresh for
+  each contact's own fretting pitch, and no exact change reaches the target
+  (`Docs/benchmarks/cpu-pass-2026-12-19.md`).
 - A fundamental near a strong body mode sits several cents from its fret's
   pitch while the note's overtones stay on it: up to 9.5 cents on the
   Dreadnought's low E (D#3 and A3), and 8.2 on the Jumbo's open low E
