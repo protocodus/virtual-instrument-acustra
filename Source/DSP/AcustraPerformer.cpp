@@ -113,7 +113,7 @@ void Performer::prepare(double sampleRate, int maximumBlockSize)
     rpnStates_.fill(RpnState {});
     vibratoChannel_ = 0;
     keyswitchSustain_ = false;
-    keyswitchDamp_ = false;
+    keyswitchDampKeys_ = 0u;
     engine_.prepare(sampleRate, maximumBlockSize);
     engine_.setSustainHold(panelSustainHold_);
     engine_.setDampHold(panelDampHold_);
@@ -160,13 +160,18 @@ void Performer::setKeyswitchSustain(bool hold) noexcept
 void Performer::setDampHold(bool hold) noexcept
 {
     panelDampHold_ = hold;
-    engine_.setDampHold(panelDampHold_ || keyswitchDamp_);
+    engine_.setDampHold(panelDampHold_ || keyswitchDampKeys_ != 0u);
 }
 
 void Performer::setKeyswitchDamp(bool hold) noexcept
 {
-    keyswitchDamp_ = hold;
-    engine_.setDampHold(panelDampHold_ || keyswitchDamp_);
+    setDampKeys(hold ? (keyswitchDampKeys_ | frontEndDampKey) : 0u);
+}
+
+void Performer::setDampKeys(std::uint32_t keys) noexcept
+{
+    keyswitchDampKeys_ = keys;
+    engine_.setDampHold(panelDampHold_ || keyswitchDampKeys_ != 0u);
 }
 
 bool Performer::isSustainActive() const noexcept
@@ -239,7 +244,7 @@ void Performer::reset() noexcept
     rpnStates_.fill(RpnState {});
     vibratoChannel_ = 0;
     keyswitchSustain_ = false;
-    keyswitchDamp_ = false;
+    keyswitchDampKeys_ = 0u;
     engine_.reset();
     engine_.setSustainHold(panelSustainHold_);
     engine_.setDampHold(panelDampHold_);
@@ -865,14 +870,21 @@ void Performer::collectStrum(const StrumRequest& request) noexcept
     }
 }
 
-// Zero clears every channel.
+// Zero clears every channel. A held G#-1 is one of the channel's keys, so
+// All Notes Off, All Sound Off and a zone change let it go too.
 void Performer::clearKeys(int midiChannel) noexcept
 {
+    std::uint32_t dampKeys = keyswitchDampKeys_;
     for (int channel = 1; channel <= 16; ++channel)
         if (midiChannel == 0 || channel == midiChannel)
+        {
             frets_[static_cast<std::size_t>(channel - 1)] = {};
+            dampKeys &= ~(1u << (channel - 1));
+        }
     if (midiChannel == 0)
         strumRequestCount_ = 0;
+    if (dampKeys != keyswitchDampKeys_)
+        setDampKeys(dampKeys);
 }
 
 // Renders up to the event, then groups it with the other Note Ons and Offs
@@ -909,7 +921,9 @@ bool Performer::handleEvent(int eventSample, const std::uint8_t* data,
         // only Damp uses its key-up to lift the hand.
         if (key == keyswitchDamp)
         {
-            setKeyswitchDamp(positiveNoteOn);
+            const auto channelKey = 1u << (midiChannel - 1);
+            setDampKeys(positiveNoteOn ? (keyswitchDampKeys_ | channelKey)
+                                       : (keyswitchDampKeys_ & ~channelKey));
         }
         else if (positiveNoteOn)
         {

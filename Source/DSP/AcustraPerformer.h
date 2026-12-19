@@ -215,11 +215,16 @@ public:
     // Damp, the momentary hand choke (AcustraEngine::setDampHold): damps all
     // ringing and sustained strings while pressed, independently of panel vs.
     // G#-1 keyswitch inputs. Reset/prepare clears the keyswitch hold.
+    // G#-1 is a key held down on its channel: its key-up there lets it go,
+    // as do All Notes Off, All Sound Off and the mode messages covering that
+    // channel (clearKeys); held on several channels, it lifts with the last.
+    // setKeyswitchDamp is a front end's own hold of the same key, which MIDI
+    // does not let go; setKeyswitchDamp(false) lets every hold of it go.
     void setDampHold(bool hold) noexcept;
     void setKeyswitchDamp(bool hold) noexcept;
     [[nodiscard]] bool isKeyswitchDampEnabled() const noexcept
     {
-        return keyswitchDamp_;
+        return keyswitchDampKeys_ != 0u;
     }
     [[nodiscard]] bool isHoldingDamp() const noexcept
     {
@@ -408,6 +413,7 @@ private:
                      bool mpeZoneStrum) noexcept;
     void collectStrum(const StrumRequest& request) noexcept;
     void clearKeys(int midiChannel) noexcept;
+    void setDampKeys(std::uint32_t keys) noexcept;
     void gatherChord(int first) noexcept;
     void anticipateHeldNotes() noexcept;
     // How far events are held back now: the gathering window and the
@@ -482,7 +488,10 @@ private:
     bool panelSustainHold_ { false };
     bool keyswitchSustain_ { false };
     bool panelDampHold_ { false };
-    bool keyswitchDamp_ { false };
+    // The G#-1 key held down, one bit per MIDI channel (bit channel - 1),
+    // and frontEndDampKey for setKeyswitchDamp's own hold.
+    static constexpr std::uint32_t frontEndDampKey = 1u << 16;
+    std::uint32_t keyswitchDampKeys_ { 0u };
     double sampleRate_ { 48000.0 };
     std::int64_t processedSamples_ { 0 };
     std::int64_t lastStrokeSample_ { -1 };

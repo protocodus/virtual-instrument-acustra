@@ -39,6 +39,14 @@ as a release yet. Earlier dated entries (2026-08-31 to 2026-10-10) and the
 long per-version notes are in the
 [release history](Docs/release/release-history.md).
 
+### 1.9.85 — 2026-12-19 — The Damp key lets go when the host stops
+
+- The G#-1 Damp key is now let go as any held key is: by All Notes Off, All
+  Sound Off or a mode message on its channel as well as by its own key-up. A
+  host that stops with All Notes Off (REAPER's default) left the hand on the
+  strings, and every later note died at once, about 37 dB down, until a
+  reset. Held on two channels, it now lifts only when both let go.
+
 ### 1.9.84 — 2026-12-18 — No doubled string tension at the saddle
 
 - The string's tension rise now reaches the bridge once. 1.9.81 also added a
@@ -1315,7 +1323,12 @@ alternate within a dotted eighth; keyswitches C0, C#0 and D0 latch down, up or
 automatic. The strum keys F0 (down) and F#0 (up) strum whatever keys are held
 on their channel at their own velocity; the first one latches Keys mode, in
 which a key frets its string silently until the next strum key, and C0, C#0
-or D0 leaves it. Gather Chords (CHORDS) groups keys within 30 ms into one shape at
+or D0 leaves it. D#0 and G-1 each toggle Sustain. G#-1 is the damping hand
+laid across all six strings: while it is held every ringing or sustained
+string is stopped in about 55 ms and a note struck under it is choked, and its
+key-up, or All Notes Off on its channel, lifts the hand. G0, G#0, A0, A#0, B0
+and C-1 play a fret movement, a fingers slap, a palm knock, a fist knock, a
+finger knock and a palm slap on the body. Gather Chords (CHORDS) groups keys within 30 ms into one shape at
 30 ms of reported latency. Without it a chord still forming, its keys within
 30 ms of each other, is refretted as one shape as each key arrives, and a note
 that has already sounded and must move is plucked again on its new string.

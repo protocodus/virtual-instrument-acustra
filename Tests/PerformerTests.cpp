@@ -1791,14 +1791,7 @@ void testMasterTuneSurvivesPrepareAndReset()
     expect(play(100.0f, Then::Reset) != play(0.0f, Then::Reset),
            "reset dropped the master tune");
 }
-// AcustraEngine::suspend, as a front end that sleeps uses it through the
-// player (the plug-in's processBlock). It is refused while a string is
-// played, and while the released chord's residue rings, however quietly,
-// until the engine's own idle flush has cleared it. Suspended, the engine
-// writes silence, allocates nothing and takes controllers while its clocks
-// and control-rate state (here a vibrato started while asleep) run on; a
-// struck note resumes it at its sample, and the whole run is bit for bit
-// the run of an engine that never slept.
+
 void testUniversalSustainAndDampKeyswitchesAndHold()
 {
     const auto renderRms = [](Performer& p, double seconds)
@@ -1892,6 +1885,96 @@ void testUniversalSustainAndDampKeyswitchesAndHold()
     expect(!performer->isHoldingDamp(), "panel damp hold did not lift");
 }
 
+// G#-1 is a key held down, not a latch, so it is let go wherever a held key
+// is: by its own key-up on the channel that pressed it, and by All Notes Off,
+// All Sound Off or a mode message covering that channel. A host that stops
+// with CC123 instead of the key-up (as REAPER does by default) otherwise left
+// the hand on the strings, and every later note died at once until a reset.
+// The same key held on two channels lifts when both have let it go.
+void testDampKeyswitchIsLetGoAsAKey()
+{
+    auto performer = std::make_unique<Performer>();
+    performer->prepare(48000.0, 64);
+    std::array<float, 64> l {}, r {};
+    const auto send = [&](auto&& event)
+    {
+        performer->beginBlock(l.data(), r.data(), 64);
+        event();
+        performer->endBlock();
+    };
+    const auto ringingRms = [&]
+    {
+        // A note's level 0.2-0.3 s after its pluck.
+        double sum = 0.0;
+        int count = 0;
+        for (int block = 0; block < 225; ++block)
+        {
+            performer->process(l.data(), r.data(), 64);
+            if (block < 150)
+                continue;
+            for (std::size_t i = 0; i < l.size(); ++i)
+                sum += static_cast<double>(l[i]) * l[i] + static_cast<double>(r[i]) * r[i];
+            count += 2 * 64;
+        }
+        return std::sqrt(sum / count);
+    };
+
+    send([&] { performer->noteOn(0, 1, 52, 100); });
+    const double open = ringingRms();
+    send([&] { performer->noteOff(0, 1, 52); });
+    performer->reset();
+
+    for (const int controller : { 123, 120, 124, 127 })
+    {
+        send([&] { performer->noteOn(0, 1, Performer::keyswitchDamp, 100); });
+        expect(performer->isHoldingDamp(), "G#-1 did not engage damp");
+        send([&] { performer->controlChange(0, 1, controller, 0); });
+        expect(!performer->isHoldingDamp() && !performer->isKeyswitchDampEnabled(),
+               "CC" + std::to_string(controller) + " left G#-1's hand on the strings");
+        performer->reset();
+    }
+
+    // A note after the host's All Notes Off rings as an open one does.
+    send([&] { performer->noteOn(0, 1, Performer::keyswitchDamp, 100); });
+    send([&] { performer->controlChange(0, 1, 123, 0); });
+    send([&] { performer->noteOn(0, 1, 52, 100); });
+    const double afterStop = ringingRms();
+    expect(afterStop > 0.5 * open,
+           "a note after CC123 under a held G#-1 was damped: "
+               + std::to_string(afterStop) + " against " + std::to_string(open));
+    send([&] { performer->noteOff(0, 1, 52); });
+    performer->reset();
+
+    // All Notes Off on another channel leaves this channel's key down.
+    send([&] { performer->noteOn(0, 1, Performer::keyswitchDamp, 100); });
+    send([&] { performer->controlChange(0, 3, 123, 0); });
+    expect(performer->isHoldingDamp(), "CC123 on channel 3 lifted channel 1's G#-1");
+    performer->reset();
+
+    // Held on two channels, it lifts with the last key-up.
+    send([&] { performer->noteOn(0, 1, Performer::keyswitchDamp, 100); });
+    send([&] { performer->noteOn(0, 2, Performer::keyswitchDamp, 100); });
+    send([&] { performer->noteOff(0, 2, Performer::keyswitchDamp); });
+    expect(performer->isHoldingDamp(), "G#-1 lifted while channel 1 still held it");
+    send([&] { performer->noteOff(0, 1, Performer::keyswitchDamp); });
+    expect(!performer->isHoldingDamp(), "G#-1 stayed down after both key-ups");
+
+    // A front end's own hold is not a MIDI key and stays until it lifts it.
+    performer->setKeyswitchDamp(true);
+    send([&] { performer->controlChange(0, 1, 123, 0); });
+    expect(performer->isHoldingDamp(), "CC123 lifted a front end's own Damp hold");
+    performer->setKeyswitchDamp(false);
+    expect(!performer->isHoldingDamp(), "setKeyswitchDamp(false) did not lift Damp");
+}
+
+// AcustraEngine::suspend, as a front end that sleeps uses it through the
+// player (the plug-in's processBlock). It is refused while a string is
+// played, and while the released chord's residue rings, however quietly,
+// until the engine's own idle flush has cleared it. Suspended, the engine
+// writes silence, allocates nothing and takes controllers while its clocks
+// and control-rate state (here a vibrato started while asleep) run on; a
+// struck note resumes it at its sample, and the whole run is bit for bit
+// the run of an engine that never slept.
 void testASuspendedEngineKeepsTime()
 {
     constexpr double rate = 48000.0;
@@ -2102,6 +2185,7 @@ int main()
     testMpeZoneChangeClearsHeldKeysAndVibrato();
     testASuspendedEngineKeepsTime();
     testUniversalSustainAndDampKeyswitchesAndHold();
+    testDampKeyswitchIsLetGoAsAKey();
 
     if (failures != 0)
     {
