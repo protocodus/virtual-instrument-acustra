@@ -6292,6 +6292,7 @@ void AcustraEngine::captureTail(Voice& voice) noexcept
     }
     voice.tailHandInharmonicity = voice.dispersionDesignInharmonicity;
     voice.tailHandLossDesignFrequency = voice.dispersionDesignFrequency;
+    voice.tailHandBendingValid = false;
     voice.tailCapturedBendingLoss = {
         voice.loops[0].bendingLossGain,
         voice.loops[0].bendingLossA1,
@@ -6340,16 +6341,36 @@ void AcustraEngine::updateTailHandLoss(Voice& voice) noexcept
         const float bendingFactor = std::max(
             0.0f, effectiveWoundBendingLoss * voice.tailHandWoundAgeing
                       - voice.tailHandFrictionLoss);
-        const auto bending = filters::DesignBendingLoss(
-            static_cast<double>(bendingFactor),
-            static_cast<double>(voice.tailHandInharmonicity),
-            static_cast<double>(voice.tailHandLossDesignFrequency),
-            sampleRate_);
+        const std::array<float, 3> inputs {
+            bendingFactor, voice.tailHandInharmonicity,
+            voice.tailHandLossDesignFrequency };
+        // At the shipping calibration both blend ends are 0.0175, so a hand
+        // in motion asks for the same section each control period: design
+        // it once per exact input set (bits, not tolerance).
+        const bool sameInputs = voice.tailHandBendingValid
+            && math::BitsOf(voice.tailHandBendingRate) == math::BitsOf(sampleRate_)
+            && math::BitsOf(voice.tailHandBendingInputs[0]) == math::BitsOf(inputs[0])
+            && math::BitsOf(voice.tailHandBendingInputs[1]) == math::BitsOf(inputs[1])
+            && math::BitsOf(voice.tailHandBendingInputs[2]) == math::BitsOf(inputs[2]);
+        if (!sameInputs)
+        {
+            const auto bending = filters::DesignBendingLoss(
+                static_cast<double>(bendingFactor),
+                static_cast<double>(voice.tailHandInharmonicity),
+                static_cast<double>(voice.tailHandLossDesignFrequency),
+                sampleRate_);
+            voice.tailHandBending = { static_cast<float>(bending.gain),
+                                      static_cast<float>(bending.a1),
+                                      static_cast<float>(bending.a2) };
+            voice.tailHandBendingInputs = inputs;
+            voice.tailHandBendingRate = sampleRate_;
+            voice.tailHandBendingValid = true;
+        }
         for (auto* tail : { &voice.tailLoop, &voice.tailParallelLoop })
         {
-            tail->bendingLossGain = static_cast<float>(bending.gain);
-            tail->bendingLossA1 = static_cast<float>(bending.a1);
-            tail->bendingLossA2 = static_cast<float>(bending.a2);
+            tail->bendingLossGain = voice.tailHandBending[0];
+            tail->bendingLossA1 = voice.tailHandBending[1];
+            tail->bendingLossA2 = voice.tailHandBending[2];
         }
     }
     // Same additive loss rates and high/fundamental time ratio as

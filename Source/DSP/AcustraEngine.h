@@ -1193,6 +1193,13 @@ private:
         float tailHandFrictionLoss { 0.0f };
         float tailHandInharmonicity { 0.0f };
         float tailHandLossDesignFrequency { 0.0f };
+        // The last bridge-hand bending design for this tail and its exact
+        // inputs (factor, inharmonicity, design pitch, rate). A hand moving
+        // while mechanism C's blend is inert asks for the same section again.
+        std::array<float, 3> tailHandBendingInputs {};
+        double tailHandBendingRate { 0.0 };
+        std::array<float, 3> tailHandBending {};
+        bool tailHandBendingValid { false };
         bool tailHandWound { false };
         // The retained virtual-string branch keeps the port it had at capture,
         // including its applied member bend, while the main voice is retuned.
