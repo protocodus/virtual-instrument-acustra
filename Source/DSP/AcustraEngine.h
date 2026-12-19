@@ -1736,6 +1736,9 @@ private:
                                            float fundamental) noexcept;
     void restartRandomDraws() noexcept;
     [[nodiscard]] float frettingPitchCents(Voice& voice, int midiNote) noexcept;
+    // The detune a contact takes at firePluck: the Detune control's draw
+    // and the finger's (frettingPitchCents). Advances both streams.
+    [[nodiscard]] float drawContactDetune(Voice& voice, int midiNote) noexcept;
     void freezeMemberPitchBend(Voice& voice) noexcept;
     [[nodiscard]] bool isLowerZoneMaster(int midiChannel) const noexcept;
     [[nodiscard]] bool isLowerZoneMember(int midiChannel) const noexcept;
@@ -1950,6 +1953,10 @@ private:
     std::array<double, maximumDelaySamples> continuousSlipWave_ {};
     std::array<double, maximumDelaySamples> continuousSlipCorner_ {};
     int nextDispersionSolve_ { 0 };
+    // Set only around a configuration that firePluck is certain to repeat,
+    // with a clear line, before any sample is rendered (startNote). Its
+    // dispersion fit is then not solved: see configureVoice.
+    bool dispersionSolveSuperseded_ { false };
     // Advanced whenever engine state that configureVoice reads changes; see
     // VoiceConfigurationKey. Starts past the keys' never-matching zero.
     std::uint64_t voiceConfigurationGeneration_ { 1 };

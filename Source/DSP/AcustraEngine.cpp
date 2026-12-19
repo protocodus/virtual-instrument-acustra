@@ -4577,10 +4577,21 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         // reusing only a solve with exactly the same complete input tuple.
         if (voice.dispersionDesignArguments != arguments)
         {
-            const auto [decayRatios, poleRatios] = solvedDispersion(arguments);
-            voice.dispersionDecayRatios = decayRatios;
-            voice.dispersionPoleRatios = poleRatios;
-            voice.dispersionDesignArguments = arguments;
+            if (dispersionSolveSuperseded_)
+            {
+                // Never rendered (startNote): the previous ratios stand in,
+                // and the recorded arguments name no design (a negative
+                // rate), so the configuration that supersedes this one
+                // solves its own.
+                voice.dispersionDesignArguments[2] = -1.0;
+            }
+            else
+            {
+                const auto [decayRatios, poleRatios] = solvedDispersion(arguments);
+                voice.dispersionDecayRatios = decayRatios;
+                voice.dispersionPoleRatios = poleRatios;
+                voice.dispersionDesignArguments = arguments;
+            }
         }
         voice.dispersionDesignFrequency = lossDesignFrequency;
         voice.dispersionDesignInharmonicity = inharmonicity;
@@ -4653,7 +4664,9 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         const auto fitConstant = fitAtDesign ? constant
             : constantSection(static_cast<double>(dispersionFitFrequency),
                               referenceRate);
-        const auto [decayRatios, poleRatios] = solvedDispersion({
+        const auto [decayRatios, poleRatios] = dispersionSolveSuperseded_
+            ? std::pair { voice.dispersionDecayRatios, voice.dispersionPoleRatios }
+            : solvedDispersion({
             inharmonicity, dispersionFitFrequency, referenceRate,
             designBroadLossCoefficient, broadLoss, lowpassCoefficient, fitHighLoss,
             static_cast<float>(fitBending.a1), static_cast<float>(fitBending.a2),
@@ -4775,9 +4788,9 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
             loop.switchDispersion(dispersion.used[1], dispersion.used[2]);
     }
 
-    if (referenceTuning)
+    if (referenceTuning && !dispersionSolveSuperseded_)
         voice.referencePickConfigurationKey = configurationKey;
-    else if (clearDelay && !usePickReference)
+    else if (referenceTuning || (clearDelay && !usePickReference))
         voice.referencePickConfigurationKey.generation = 0;
 
     voice.midiNote = midiNote;
@@ -5033,6 +5046,13 @@ float AcustraEngine::frettingPitchCents(Voice& voice, int midiNote) noexcept
     const float draw = math::SignedXorShift32(voice.frettingPitchState);
     return (midiNote > voice.openMidi && voice.harmonic == 1
         ? frettingPitchHalfWidthCents : openPitchHalfWidthCents) * draw;
+}
+
+float AcustraEngine::drawContactDetune(Voice& voice, int midiNote) noexcept
+{
+    return noteDetuneRangeCents * parameters_.detune
+        * math::SignedXorShift32(voice.noteDetuneState)
+        + frettingPitchCents(voice, midiNote);
 }
 
 AcustraEngine::PickingGesture AcustraEngine::nextPickingGesture() noexcept
@@ -8082,7 +8102,29 @@ void AcustraEngine::startNote(int string, int harmonic, int midiNote,
     clearReleaseFall(voice);
     voice.mutedStroke = false;
     if (!continuing)
+    {
+        // A string plucked on this sample (firePluck below) is configured
+        // again at its contact detune, with a clear line, before it renders a
+        // sample, whenever that detune differs from the zero set above or a
+        // pick was already queued on it. Nothing between the two reads the
+        // dispersion design, so the first configuration's fit would never be
+        // heard: it is not solved. The contact's draws are previewed on
+        // copies of their streams; firePluck still makes them, in order.
+        bool superseded = false;
+        if (delaySamples <= 0)
+        {
+            const auto detuneState = voice.noteDetuneState;
+            const auto frettingState = voice.frettingPitchState;
+            const float contactDetune = drawContactDetune(voice, midiNote);
+            voice.noteDetuneState = detuneState;
+            voice.frettingPitchState = frettingState;
+            superseded = voice.pluckDelay > 0
+                || contactDetune != voice.noteDetuneCents;
+        }
+        dispersionSolveSuperseded_ = superseded;
         configureVoice(voice, string, midiNote, true);
+        dispersionSolveSuperseded_ = false;
+    }
     voice.onsetSample = sampleClock_;
     if (!continuing)
     {
@@ -8739,9 +8781,7 @@ void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
     // Retain the preceding loops before changing their pitch. Queued attacks
     // take the control's current value at contact, never when they were queued.
     const float previousDetune = voice.noteDetuneCents;
-    voice.noteDetuneCents = noteDetuneRangeCents * parameters_.detune
-        * math::SignedXorShift32(voice.noteDetuneState)
-        + frettingPitchCents(voice, voice.midiNote);
+    voice.noteDetuneCents = drawContactDetune(voice, voice.midiNote);
     if (repluck || scheduled || voice.noteDetuneCents != previousDetune)
     {
         // Repeated Pick releases refresh reference-rate geometry while their
