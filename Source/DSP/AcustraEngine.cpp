@@ -4491,11 +4491,13 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
                              - frictionLoss)
         : physicalCalibration_.steelPlainBendingLoss;
     // Physical viscoelastic hypothenar palm-heel flexural bending loss on wound
-    // strings under palmMute_: blends smoothly from open-string new-steel-core
-    // loss (0.002334375 [reported]: Woodhouse et al., Acta Acustica 98, 2012,
-    // Table I) to palm-anchored wound flexural loss (0.0175 [reported]: 1.3.3
-    // palm-muted reference). Intrinsic dispersion solves stay independent of hand
-    // posture while the closed-form bending section and loop delay track palmContact.
+    // strings under palmMute_: blends from the open wound-string loss
+    // (physicalCalibration_.steelWoundBendingLoss) to palm-anchored wound
+    // flexural loss (0.0175 [reported]: 1.3.3 palm-muted reference). Since
+    // 1.9.82 the open value is 1.3.3's 0.0175 too, so the blend is an exact
+    // identity at the shipping calibration and only moves a non-default one.
+    // Intrinsic dispersion solves stay independent of hand posture while the
+    // closed-form bending section and loop delay track palmContact.
     constexpr float palmAnchoredWoundBendingLoss = 0.0175f; // [reported]
     const float palmContact = clamp(2.0f * palmMute_, 0.0f, 1.0f);
     const float effectiveWoundBendingLoss = physicalCalibration_.steelWoundBendingLoss
@@ -5101,8 +5103,8 @@ void AcustraEngine::initialisePluck(Voice& voice, int stringIndex,
     // A player's hand stays at an approximately fixed physical distance from
     // the bridge.  Express that distance relative to each fretted string only
     // when constructing its initial condition.
-    // The plectrum sits bridgeward of the Finger when palm-anchored (0.40,
-    // 60 mm) and over the soundhole when free-hand open-picking (0.95, 141 mm),
+    // The plectrum sits bridgeward of the Finger, palm-anchored or free-hand
+    // (both 0.40, 60 mm, 1.3.3's strike since 1.9.83; FittedPhysicalData.h),
     // while the Thumb sits toward the neck (1.95). Their locations set the
     // harmonic nodes (Traube/Smith, DAFx00). Explicit MPE position takes
     // precedence below.
