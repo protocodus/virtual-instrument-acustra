@@ -1369,6 +1369,26 @@ private:
         // control update. Reuse it until the next Pick meets a new string
         // configuration; refreshing it must not reset a retained wave.
         VoiceConfigurationKey referencePickConfigurationKey {};
+        // A waiting string's first design, its fit not yet solved
+        // (startNote, resolvePendingDispersion): what the parts of
+        // configureVoice that follow from the fit read, as it read them.
+        struct PendingDispersion
+        {
+            std::array<double, 14> arguments {};
+            std::array<double, 14> referenceArguments {};
+            VoiceConfigurationKey configurationKey {};
+            float frequency { 0.0f };
+            float lowpassCoefficient { 0.0f };
+            float mutedHighLoss { 0.0f };
+            float releaseFallDelay { 0.0f };
+            // Bending gain, a1, a2; constant gain, a1, a2, n1, n2.
+            std::array<float, 8> loss {};
+            // The 48 kHz bending a1, a2 and constant a1, a2, n1, n2.
+            std::array<float, 6> referenceLoss {};
+            bool referenceTuning { false };
+            bool active { false };
+        };
+        PendingDispersion pendingDispersion {};
         float level { 0.0f };
         float releaseDamping { 1.0f };
         float muteIdleDamping { 1.0f };
@@ -1739,6 +1759,10 @@ private:
     // The detune a contact takes at firePluck: the Detune control's draw
     // and the finger's (frettingPitchCents). Advances both streams.
     [[nodiscard]] float drawContactDetune(Voice& voice, int midiNote) noexcept;
+    // Solve a pending fit and finish what configureVoice left on it, exactly
+    // as configureVoice would have; every reader of the design calls one.
+    void resolvePendingDispersion(Voice& voice) noexcept;
+    void resolvePendingDispersions() noexcept;
     void freezeMemberPitchBend(Voice& voice) noexcept;
     [[nodiscard]] bool isLowerZoneMaster(int midiChannel) const noexcept;
     [[nodiscard]] bool isLowerZoneMember(int midiChannel) const noexcept;
@@ -1957,6 +1981,9 @@ private:
     // with a clear line, before any sample is rendered (startNote). Its
     // dispersion fit is then not solved: see configureVoice.
     bool dispersionSolveSuperseded_ { false };
+    // Set only around a waiting string's first configuration (startNote):
+    // its fit is left pending until something renders or reads the design.
+    bool dispersionSolveDeferred_ { false };
     // Advanced whenever engine state that configureVoice reads changes; see
     // VoiceConfigurationKey. Starts past the keys' never-matching zero.
     std::uint64_t voiceConfigurationGeneration_ { 1 };

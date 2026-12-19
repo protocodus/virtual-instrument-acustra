@@ -1350,6 +1350,22 @@ using DispersionSections = filters::StringAllpasses<dispersionSectionCount>;
 // makes its residual smooth in the delay and lets the delay travel as far as
 // the pole pair moves it, and then re-derives the tap from its own answer and
 // solves again at that tap.
+// A design's dispersion sections at omega, from its pole-pair ratios.
+DispersionSections dispersionSectionsAt(float omega,
+    const std::array<float, stringDispersionSectionCount>& decayRatios,
+    const std::array<float, stringDispersionSectionCount>& poleRatios) noexcept
+{
+    DispersionSections sections;
+    for (std::size_t section = 0; section < stringDispersionSectionCount; ++section)
+    {
+        filters::SecondOrderAllpassCoefficients(static_cast<double>(omega),
+            decayRatios[section], poleRatios[section], sections.a1[section],
+            sections.a2[section]);
+        sections.used[section] = section == 0 || decayRatios[section] > 0.0f;
+    }
+    return sections;
+}
+
 double tunedLoopDelay(double fundamental, double sampleRate,
                       double broadCoefficient, double broadMix,
                       double highCoefficient, double highMix,
@@ -2800,6 +2816,7 @@ void AcustraEngine::StringLoop::applyGestureContact() noexcept
 
 void AcustraEngine::prepare(double sampleRate, int)
 {
+    resolvePendingDispersions();
     suspended_ = false;
     static_assert(localMaximumDelaySamples == maximumDelaySamples,
                   "delay indexing and fixed string storage must agree");
@@ -2872,6 +2889,7 @@ void AcustraEngine::prepare(double sampleRate, int)
 
 void AcustraEngine::reset() noexcept
 {
+    resolvePendingDispersions();
     // The Damp hold, like the Sustain hold, is the front end's and outlives
     // a reset (setPerformanceRealism, setPhysicalCalibration, prepare), which
     // leaves the idle strings under its hand (resetSoundState).
@@ -3030,6 +3048,7 @@ void AcustraEngine::resetSoundState() noexcept
 
 void AcustraEngine::triggerGuitarNoise(GuitarNoise gesture, float velocity, int channel) noexcept
 {
+    resolvePendingDispersions();
     if (!prepared_ || channel < 1 || channel > midiChannelCount)
         return;
     guitarNoises_.trigger(gesture, velocity, channel, sampleRate_);
@@ -3043,6 +3062,7 @@ void AcustraEngine::triggerGuitarNoise(GuitarNoise gesture, float velocity, int 
 
 void AcustraEngine::setParameters(const EngineParameters& parameters) noexcept
 {
+    resolvePendingDispersions();
     targetParameters_ = sanitise(parameters);
     if (prepared_)
         applyDiscreteParameters(false);
@@ -3050,6 +3070,7 @@ void AcustraEngine::setParameters(const EngineParameters& parameters) noexcept
 
 void AcustraEngine::settleSuspendedParameters() noexcept
 {
+    resolvePendingDispersions();
     if (!prepared_)
         return;
     // A plan belongs only to its sample. The inventory remains cached after
@@ -3130,6 +3151,7 @@ void AcustraEngine::setTempoBpm(double bpm) noexcept
 
 void AcustraEngine::setMasterTuneCents(float cents) noexcept
 {
+    resolvePendingDispersions();
     // The host owns this reference, independently of MIDI controller resets.
     // Reason supplies +/-100 cents. Bound this retensioning control to that
     // host range; wide performance gestures belong to the separate wheels.
@@ -3179,6 +3201,7 @@ void AcustraEngine::setMasterTuneCents(float cents) noexcept
 void AcustraEngine::setPhysicalCalibration(
     const PhysicalCalibration& calibration) noexcept
 {
+    resolvePendingDispersions();
     physicalCalibration_ = sanitise(calibration);
     bodyConfigurationsReady_ = false;
     // The piezo's force unit follows the strings' displacement unit.
@@ -3194,6 +3217,7 @@ void AcustraEngine::setPhysicalCalibration(
 void AcustraEngine::setPerformanceRealism(
     const PerformanceRealism& options) noexcept
 {
+    resolvePendingDispersions();
     // Both reshape the body's modes, which prepare builds once.
     const bool bodyChanged = options.playerBodyLoading
             != performanceRealism_.playerBodyLoading
@@ -4133,6 +4157,16 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
                                     bool transitionRetune,
                                     bool continuousRevision) noexcept
 {
+    // A pending first design meets its successor. One with a clear line
+    // replaces it unheard (startNote's refret of a waiting string); any
+    // other starts from it, so it is solved first.
+    if (voice.pendingDispersion.active)
+    {
+        if (clearDelay)
+            voice.pendingDispersion.active = false;
+        else
+            resolvePendingDispersion(voice);
+    }
     const auto& physical = physicalCalibration_.steel;
     const auto index = static_cast<std::size_t>(stringIndex);
     const bool tuningChanged = voice.pitchGeometry.valid
@@ -4547,6 +4581,7 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         && math::BitsOf(dispersionFitFrequency) == math::BitsOf(lossDesignFrequency);
     filters::LossSectionDesign fittedBending {};
     bool fittedBendingValid = false;
+    bool pendingDispersion = false;
     if (dispersionDesignChanged)
     {
         const auto constant = constantSection(
@@ -4577,7 +4612,16 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         // reusing only a solve with exactly the same complete input tuple.
         if (voice.dispersionDesignArguments != arguments)
         {
-            if (dispersionSolveSuperseded_)
+            if (dispersionSolveDeferred_ && !dispersionSolveSuperseded_)
+            {
+                // A waiting string's first design: solved when anything
+                // first renders or reads it, unless a configuration with a
+                // clear line replaces it before then (startNote).
+                pendingDispersion = true;
+                voice.pendingDispersion.arguments = arguments;
+                voice.dispersionDesignArguments[2] = -1.0;
+            }
+            else if (dispersionSolveSuperseded_)
             {
                 // Never rendered (startNote): the previous ratios stand in,
                 // and the recorded arguments name no design (a negative
@@ -4609,15 +4653,8 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         voice.bendingLossFactor = bendingFactor;
     }
     const float omega = twoPi * frequency * inverseSampleRate_;
-    DispersionSections dispersion;
-    for (std::size_t section = 0; section < stringDispersionSectionCount; ++section)
-    {
-        filters::SecondOrderAllpassCoefficients(static_cast<double>(omega),
-            voice.dispersionDecayRatios[section],
-            voice.dispersionPoleRatios[section], dispersion.a1[section],
-            dispersion.a2[section]);
-        dispersion.used[section] = section == 0 || voice.dispersionDecayRatios[section] > 0.0f;
-    }
+    const DispersionSections dispersion = dispersionSectionsAt(omega,
+        voice.dispersionDecayRatios, voice.dispersionPoleRatios);
     const float fretT60Factor = clamp(1.0f
         - physicalCalibration_.steelFretT60Slope * voice.speakingFret,
         0.10f, 2.0f);
@@ -4664,25 +4701,27 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         const auto fitConstant = fitAtDesign ? constant
             : constantSection(static_cast<double>(dispersionFitFrequency),
                               referenceRate);
-        const auto [decayRatios, poleRatios] = dispersionSolveSuperseded_
-            ? std::pair { voice.dispersionDecayRatios, voice.dispersionPoleRatios }
-            : solvedDispersion({
+        const std::array<double, 14> referenceArguments {
             inharmonicity, dispersionFitFrequency, referenceRate,
             designBroadLossCoefficient, broadLoss, lowpassCoefficient, fitHighLoss,
             static_cast<float>(fitBending.a1), static_cast<float>(fitBending.a2),
             static_cast<float>(fitConstant.a1), static_cast<float>(fitConstant.a2),
             static_cast<float>(fitConstant.n1), static_cast<float>(fitConstant.n2),
-            upperDispersion });
+            upperDispersion };
+        if (pendingDispersion)
+        {
+            voice.pendingDispersion.referenceArguments = referenceArguments;
+            voice.pendingDispersion.referenceLoss = { bendingA1, bendingA2,
+                constantA1, constantA2, constantN1, constantN2 };
+        }
+        const auto [decayRatios, poleRatios]
+            = dispersionSolveSuperseded_ || pendingDispersion
+            ? std::pair { voice.dispersionDecayRatios, voice.dispersionPoleRatios }
+            : solvedDispersion(referenceArguments);
         const float referenceOmega = twoPi * frequency
             * static_cast<float>(1.0 / referenceRate);
-        DispersionSections referenceDispersion;
-        for (std::size_t section = 0; section < stringDispersionSectionCount; ++section)
-        {
-            filters::SecondOrderAllpassCoefficients(static_cast<double>(referenceOmega),
-                decayRatios[section], poleRatios[section],
-                referenceDispersion.a1[section], referenceDispersion.a2[section]);
-            referenceDispersion.used[section] = section == 0 || decayRatios[section] > 0.0f;
-        }
+        const DispersionSections referenceDispersion = dispersionSectionsAt(
+            referenceOmega, decayRatios, poleRatios);
         referenceRawDelay = static_cast<float>(tunedLoopDelay(
             frequency, referenceRate, broadLossCoefficient, broadLoss,
             lowpassCoefficient, mutedHighLoss, referenceDispersion,
@@ -4788,7 +4827,7 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
             loop.switchDispersion(dispersion.used[1], dispersion.used[2]);
     }
 
-    if (referenceTuning && !dispersionSolveSuperseded_)
+    if (referenceTuning && !dispersionSolveSuperseded_ && !pendingDispersion)
         voice.referencePickConfigurationKey = configurationKey;
     else if (referenceTuning || (clearDelay && !usePickReference))
         voice.referencePickConfigurationKey.generation = 0;
@@ -4827,6 +4866,99 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
                                            loopFundamental(voice));
     }
     voice.configurationKey = configurationKey;
+    if (pendingDispersion)
+    {
+        auto& pending = voice.pendingDispersion;
+        pending.configurationKey = configurationKey;
+        pending.frequency = frequency;
+        pending.lowpassCoefficient = lowpassCoefficient;
+        pending.mutedHighLoss = mutedHighLoss;
+        pending.releaseFallDelay = voice.releaseFallDelay;
+        pending.loss = { voice.bendingLossGain, voice.bendingLossA1,
+            voice.bendingLossA2, voice.constantLossGain, voice.constantLossA1,
+            voice.constantLossA2, voice.constantLossN1, voice.constantLossN2 };
+        pending.referenceTuning = referenceTuning;
+        pending.active = true;
+    }
+}
+
+void AcustraEngine::resolvePendingDispersions() noexcept
+{
+    for (auto& voice : voices_)
+        resolvePendingDispersion(voice);
+}
+
+// The parts of configureVoice that follow from the fit, for a configuration
+// with a clear line (the only kind left pending), in its order and from the
+// values it read: the result is the one configureVoice would have left.
+void AcustraEngine::resolvePendingDispersion(Voice& voice) noexcept
+{
+    auto& pending = voice.pendingDispersion;
+    if (!pending.active)
+        return;
+    pending.active = false;
+    constexpr float broadLoss = 0.0f;
+    constexpr float broadLossCoefficient = 0.0f;
+    const auto [decayRatios, poleRatios] = solvedDispersion(pending.arguments);
+    voice.dispersionDecayRatios = decayRatios;
+    voice.dispersionPoleRatios = poleRatios;
+    voice.dispersionDesignArguments = pending.arguments;
+    const float frequency = pending.frequency;
+    const auto& loss = pending.loss;
+    const float omega = twoPi * frequency * inverseSampleRate_;
+    const DispersionSections dispersion = dispersionSectionsAt(omega,
+        voice.dispersionDecayRatios, voice.dispersionPoleRatios);
+    const float rawDelay = static_cast<float>(tunedLoopDelay(
+        frequency, sampleRate_, broadLossCoefficient, broadLoss,
+        pending.lowpassCoefficient, pending.mutedHighLoss, dispersion,
+        loss[1], loss[2], loss[4], loss[5], loss[6], loss[7]));
+    float referenceRawDelay = 0.0f;
+    if (pending.referenceTuning)
+    {
+        constexpr double referenceRate = 48000.0;
+        const auto& reference = pending.referenceLoss;
+        const auto [referenceDecay, referencePole]
+            = solvedDispersion(pending.referenceArguments);
+        const float referenceOmega = twoPi * frequency
+            * static_cast<float>(1.0 / referenceRate);
+        const DispersionSections referenceDispersion = dispersionSectionsAt(
+            referenceOmega, referenceDecay, referencePole);
+        referenceRawDelay = static_cast<float>(tunedLoopDelay(
+            frequency, referenceRate, broadLossCoefficient, broadLoss,
+            pending.lowpassCoefficient, pending.mutedHighLoss, referenceDispersion,
+            reference[0], reference[1], reference[2], reference[3], reference[4],
+            reference[5]));
+    }
+    for (int polarisation = 0; polarisation < 2; ++polarisation)
+    {
+        auto& loop = voice.loops[static_cast<std::size_t>(polarisation)];
+        loop.configuredDelay = clamp(
+            rawDelay,
+            3.0f, static_cast<float>(activeDelaySamples() - 3));
+        loop.targetDelay = pending.releaseFallDelay == 0.0f ? loop.configuredDelay
+            : clamp(loop.configuredDelay + pending.releaseFallDelay,
+                    3.0f, static_cast<float>(activeDelaySamples() - 3));
+        loop.setCurrentDelay(loop.targetDelay);
+        if (pending.referenceTuning)
+        {
+            voice.referencePickDelay[static_cast<std::size_t>(polarisation)] = clamp(
+                referenceRawDelay,
+                3.0f, static_cast<float>(activeDelaySamples() - 3));
+        }
+        loop.intrinsicCoefficientSamples = 0;
+        loop.setIntrinsicCoefficients({ loss[0], loss[1], loss[2],
+            static_cast<float>(dispersion.a1[0]), static_cast<float>(dispersion.a2[0]),
+            static_cast<float>(dispersion.a1[1]), static_cast<float>(dispersion.a2[1]),
+            loss[3], loss[4], loss[5], loss[6], loss[7],
+            static_cast<float>(dispersion.a1[2]), static_cast<float>(dispersion.a2[2]),
+            static_cast<float>(dispersion.a1[3]), static_cast<float>(dispersion.a2[3]) },
+            false);
+        loop.secondDispersionActive = dispersion.used[1];
+        loop.upperDispersionActive = dispersion.used[2];
+        loop.reset();
+    }
+    if (pending.referenceTuning)
+        voice.referencePickConfigurationKey = pending.configurationKey;
 }
 
 AcustraEngine::VoiceBend AcustraEngine::voiceBend(
@@ -5093,6 +5225,7 @@ void AcustraEngine::beginStrum(int strokeSpanSamples,
                               bool upstroke, int entryString,
                               int exitString) noexcept
 {
+    resolvePendingDispersions();
     strumParallelSign_ = upstroke ? -1.0f : 1.0f;
     strumEntryString_ = entryString;
     strumExitString_ = exitString;
@@ -6207,6 +6340,7 @@ void AcustraEngine::retainRepluckArrivals(Voice& voice) noexcept
 
 void AcustraEngine::captureTail(Voice& voice) noexcept
 {
+    resolvePendingDispersion(voice);
     // Fractional release responses are already emitted string packets too.
     // Freeze their remaining arrival times before moving the old string into
     // its retained branch; fresh contacts then start with their own section.
@@ -6478,6 +6612,7 @@ float AcustraEngine::frettingContactWeight(float speakingLength,
 
 void AcustraEngine::beginRelease(Voice& voice, int stringIndex) noexcept
 {
+    resolvePendingDispersion(voice);
     const bool deferredKeyUp = voice.releaseJoinPending;
     voice.releaseJoinPending = false;
     voice.releaseJoinRemainingBeats = 0.0;
@@ -6526,6 +6661,7 @@ void AcustraEngine::beginRelease(Voice& voice, int stringIndex) noexcept
 
 void AcustraEngine::beginGestureDamping(Voice& voice) noexcept
 {
+    resolvePendingDispersion(voice);
     if (!performanceRealism_.gestureDamping || voice.loops[0].gestureContact.active)
         return;
     // These are authored contact assumptions, not measured releases. The
@@ -7927,6 +8063,7 @@ void AcustraEngine::noteOn(int midiNote, float velocity, int midiChannel,
 bool AcustraEngine::transitionNote(int sourceMidiNote, int targetMidiNote,
                                      float fingerVelocity, int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (!prepared_ || sourceMidiNote == targetMidiNote
         || targetMidiNote < 0 || targetMidiNote > 127
         || !math::IsFinite(fingerVelocity) || fingerVelocity <= 0.0f
@@ -8121,9 +8258,15 @@ void AcustraEngine::startNote(int string, int harmonic, int midiNote,
             superseded = voice.pluckDelay > 0
                 || contactDetune != voice.noteDetuneCents;
         }
+        // A string that waits for the pick keeps its first design until the
+        // pick, and rings with it meanwhile; but a chord still forming can
+        // refret it on this same sample (reshapeFormingChord, a steal), and
+        // then it was never heard. Its fit waits for the first reader.
         dispersionSolveSuperseded_ = superseded;
+        dispersionSolveDeferred_ = delaySamples > 0;
         configureVoice(voice, string, midiNote, true);
         dispersionSolveSuperseded_ = false;
+        dispersionSolveDeferred_ = false;
     }
     voice.onsetSample = sampleClock_;
     if (!continuing)
@@ -8449,6 +8592,7 @@ bool AcustraEngine::takeHandForChord(ShapeSearch& search, int midiChannel,
 void AcustraEngine::planChord(const int* midiNotes, int count,
                               int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     plannedCount_ = 0;
     if (!prepared_ || midiNotes == nullptr || count < 2 || count > stringCount
         || midiChannel < 1 || midiChannel > midiChannelCount
@@ -8704,6 +8848,7 @@ int AcustraEngine::reshapeFormingChord(int midiNote, int midiChannel,
 void AcustraEngine::muteVacatedString(Voice& voice, int stringIndex,
                                       bool sounded) noexcept
 {
+    resolvePendingDispersion(voice);
     voice.releaseJoinPending = false;
     voice.releaseJoinRemainingBeats = 0.0;
     static_cast<void>(stringIndex);
@@ -8745,6 +8890,7 @@ int AcustraEngine::heldString(int midiNote, int midiChannel) const noexcept
 
 void AcustraEngine::firePluck(Voice& voice, int stringIndex) noexcept
 {
+    resolvePendingDispersion(voice);
     const bool scheduled = voice.pluckDelay > 0;
     voice.pluckDelay = 0;
     // initialisePluck clears a preceding release's velocity. A strum's
@@ -8939,6 +9085,7 @@ float AcustraEngine::strumEdgeGain(int string) const noexcept
 void AcustraEngine::muteStroke(int string, int delaySamples, float velocity,
                                int midiChannel, unsigned heldShapeOwners) noexcept
 {
+    resolvePendingDispersions();
     if (!prepared_ || !performanceRealism_.mutedStrings
         || string < 0 || string >= stringCount
         || midiChannel < 1 || midiChannel > midiChannelCount
@@ -9029,18 +9176,21 @@ void AcustraEngine::muteStroke(int string, int delaySamples, float velocity,
 
 void AcustraEngine::noteOff(int midiNote, int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     releaseKey(midiNote, midiChannel, false, false);
 }
 
 void AcustraEngine::noteOff(int midiNote, int midiChannel,
                             bool sustained) noexcept
 {
+    resolvePendingDispersions();
     releaseKey(midiNote, midiChannel, true, sustained);
 }
 
 void AcustraEngine::noteOffWithVelocity(int midiNote, int midiChannel,
                                         float releaseVelocity) noexcept
 {
+    resolvePendingDispersions();
     releaseKey(midiNote, midiChannel, false, false, releaseVelocity);
 }
 
@@ -9048,6 +9198,7 @@ void AcustraEngine::noteOffWithVelocity(int midiNote, int midiChannel,
                                         bool sustained,
                                         float releaseVelocity) noexcept
 {
+    resolvePendingDispersions();
     releaseKey(midiNote, midiChannel, true, sustained, releaseVelocity);
 }
 
@@ -9055,6 +9206,7 @@ void AcustraEngine::noteOffWithVelocity(int midiNote, int midiChannel,
                                         bool sustained, float releaseVelocity,
                                         bool pedalReleased) noexcept
 {
+    resolvePendingDispersions();
     releaseKey(midiNote, midiChannel, true, sustained,
                pedalReleased ? -1.0f : releaseVelocity, pedalReleased);
 }
@@ -9153,6 +9305,7 @@ void AcustraEngine::releaseKey(int midiNote, int midiChannel,
 void AcustraEngine::completeKeyUp(Voice& voice, int stringIndex,
                                   bool pedalHeld, bool immediateRelease) noexcept
 {
+    resolvePendingDispersion(voice);
     voice.releaseAfterPluck = false;
     voice.pedalHeldAtKeyUp = false;
     voice.pedalReleasedBeforePluck = false;
@@ -9180,6 +9333,7 @@ void AcustraEngine::completeKeyUp(Voice& voice, int stringIndex,
 
 void AcustraEngine::setSustainPedal(bool down, int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (midiChannel < 1 || midiChannel > midiChannelCount)
         return;
     auto& pedal = sustainPedals_[static_cast<std::size_t>(midiChannel - 1)];
@@ -9198,6 +9352,7 @@ void AcustraEngine::setSustainPedal(bool down, int midiChannel) noexcept
 
 void AcustraEngine::setSustainHold(bool hold) noexcept
 {
+    resolvePendingDispersions();
     if (sustainHold_ == hold)
         return;
     sustainHold_ = hold;
@@ -9258,6 +9413,7 @@ void AcustraEngine::dampAllStrings(float t60Seconds) noexcept
 
 void AcustraEngine::setDampHold(bool hold) noexcept
 {
+    resolvePendingDispersions();
     if (dampHold_ == hold)
         return;
     dampHold_ = hold;
@@ -9292,6 +9448,7 @@ void AcustraEngine::letGoUnlessPedalled(Voice& voice, int stringIndex) noexcept
 
 void AcustraEngine::setPitchBend(float semitones, int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (midiChannel < 1 || midiChannel > midiChannelCount)
         return;
     pitchBendSemitones_[static_cast<std::size_t>(midiChannel - 1)]
@@ -9300,11 +9457,13 @@ void AcustraEngine::setPitchBend(float semitones, int midiChannel) noexcept
 
 void AcustraEngine::setVibrato(float amount) noexcept
 {
+    resolvePendingDispersions();
     vibrato_ = clamp(math::IsFinite(amount) ? amount : 0.0f, 0.0f, 1.0f);
 }
 
 void AcustraEngine::setMpeTimbre(float value, int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (midiChannel < 1 || midiChannel > midiChannelCount)
         return;
     mpeTimbre_[static_cast<std::size_t>(midiChannel - 1)]
@@ -9314,6 +9473,7 @@ void AcustraEngine::setMpeTimbre(float value, int midiChannel) noexcept
 
 void AcustraEngine::setMpePressure(float value, int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (midiChannel < 1 || midiChannel > midiChannelCount)
         return;
     mpePressure_[static_cast<std::size_t>(midiChannel - 1)]
@@ -9323,6 +9483,7 @@ void AcustraEngine::setMpePressure(float value, int midiChannel) noexcept
 
 void AcustraEngine::setStringPerChannelMode(bool enabled) noexcept
 {
+    resolvePendingDispersions();
     if (enabled != stringPerChannelMode_)
         for (auto& voice : voices_)
             voice.heldShapeOwners = 0u;
@@ -9331,6 +9492,7 @@ void AcustraEngine::setStringPerChannelMode(bool enabled) noexcept
 
 void AcustraEngine::setLowerZoneMemberCount(int memberCount) noexcept
 {
+    resolvePendingDispersions();
     const int next = std::clamp(memberCount, 0, midiChannelCount - 1);
     if (next == lowerZoneMemberCount_)
         return;
@@ -9364,6 +9526,7 @@ void AcustraEngine::setLowerZoneMemberCount(int memberCount) noexcept
 
 void AcustraEngine::allNotesOff(int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (midiChannel < 1 || midiChannel > midiChannelCount)
         return;
     clearHeldShapeMute(midiChannel);
@@ -9399,6 +9562,7 @@ void AcustraEngine::allNotesOff(int midiChannel) noexcept
 
 void AcustraEngine::allSoundOff(int midiChannel) noexcept
 {
+    resolvePendingDispersions();
     if (midiChannel < 1 || midiChannel > midiChannelCount)
         return;
     for (int string = 0; string < stringCount; ++string)
@@ -9427,12 +9591,14 @@ void AcustraEngine::allSoundOff(int midiChannel) noexcept
 
 void AcustraEngine::setPalmMutePressure(float pressure) noexcept
 {
+    resolvePendingDispersions();
     targetPalmMute_ = math::IsFinite(pressure)
         ? clamp(pressure, 0.0f, 1.0f) : 0.0f;
 }
 
 void AcustraEngine::setBridgeCouplingEnabled(bool enabled) noexcept
 {
+    resolvePendingDispersions();
     if (bridgeCouplingEnabled_ == enabled)
         return;
     bridgeCouplingEnabled_ = enabled;
@@ -9469,6 +9635,7 @@ void AcustraEngine::setBridgeCouplingEnabled(bool enabled) noexcept
 
 void AcustraEngine::setPortObserversEnabled(bool enabled) noexcept
 {
+    resolvePendingDispersions();
     if (portObserversEnabled_ == enabled)
         return;
     portObserversEnabled_ = enabled;
@@ -9483,6 +9650,7 @@ void AcustraEngine::setPortObserversEnabled(bool enabled) noexcept
 
 void AcustraEngine::setSympatheticStringsEnabled(bool enabled) noexcept
 {
+    resolvePendingDispersions();
     if (sympatheticStringsEnabled_ == enabled)
         return;
     sympatheticStringsEnabled_ = enabled;
@@ -9741,6 +9909,7 @@ void AcustraEngine::anticipateNoteOn(int midiNote, int midiChannel, int samplesA
                                      const ReleasingKey* releasing,
                                      int releasingCount) noexcept
 {
+    resolvePendingDispersions();
     if (!prepared_ || midiNote < 0 || midiNote > 127 || samplesAhead <= 0
         || midiChannel < 1 || midiChannel > midiChannelCount
         || !canSound(midiNote, midiChannel))
@@ -10951,6 +11120,7 @@ float AcustraEngine::renderPiezo(float force) noexcept
 
 bool AcustraEngine::suspend() noexcept
 {
+    resolvePendingDispersions();
     // Only a flushed instrument (processIdleFlush) holds nothing but exact
     // zeros, which a suspension keeps, so nothing after it differs from an
     // engine that was never suspended. Clearing the residue sooner, while
@@ -10983,6 +11153,7 @@ void AcustraEngine::process(float* left, float* right, int numSamples) noexcept
 void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                             int numSamples) noexcept
 {
+    resolvePendingDispersions();
     if (!prepared_ || left == nullptr || right == nullptr || numSamples <= 0)
         return;
     float* const piezo = buses.piezo;
