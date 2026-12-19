@@ -14,6 +14,7 @@
 #include "StudioCaptureData.h"
 #include "StudioCaptureLoudnessData.h"
 #include "PlayerBodyLoading.h"
+#include "FirstPeriodBendingLoss.h"
 #if !defined(JUKEBOX_SDK)
 #endif
 
@@ -1247,19 +1248,18 @@ using HandLoss = filters::StringDamping<float, double>;
 // 1 dB a round trip at 7 kHz on a low E, and that share stays within 0.05 dB
 // of its law. See ProtocodusDSP/Filters/StringLoss.h for the bending and
 // constant loss section designs (DesignBendingLoss, DesignConstantLoss,
-// StretchedPartial).
+// StretchedPartial). The six designs come from a local fast path that
+// shares their searches (FirstPeriodBendingLoss.h): DesignBendingLoss at
+// factor/64 ... factor/2, bit for bit.
 std::array<std::array<float, 2>, 6> firstPeriodBendingLoss(
     double factor, double inharmonicity, double fundamental, double sampleRate) noexcept
 {
     std::array<std::array<float, 2>, 6> loss {};
-    double part = 1.0 / 64.0;
-    for (auto& knot : loss)
-    {
-        const auto section = filters::DesignBendingLoss(
-            factor * part, inharmonicity, fundamental, sampleRate);
-        knot = { static_cast<float>(section.a1), static_cast<float>(section.a2) };
-        part *= 2.0;
-    }
+    const auto sections = acustra::detail::firstPeriodBendingDesigns(
+        factor, inharmonicity, fundamental, sampleRate);
+    for (std::size_t knot = 0; knot < loss.size(); ++knot)
+        loss[knot] = { static_cast<float>(sections[knot].a1),
+                       static_cast<float>(sections[knot].a2) };
     return loss;
 }
 
