@@ -4537,6 +4537,16 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         return filters::DesignConstantLoss(static_cast<double>(constantLoss),
             static_cast<double>(inharmonicity), fundamental, rate);
     };
+    // The palm blend (mechanism C) leaves the bending factor at the
+    // intrinsic one whenever its two ends agree, as they do at the shipping
+    // calibration, and the fit is then usually made at the design pitch: the
+    // running bending section is then the fit's own design, from the same
+    // inputs, bit for bit. It is reused rather than designed twice.
+    const bool bendingIsIntrinsic
+        = math::BitsOf(bendingFactor) == math::BitsOf(intrinsicBendingFactor)
+        && math::BitsOf(dispersionFitFrequency) == math::BitsOf(lossDesignFrequency);
+    filters::LossSectionDesign fittedBending {};
+    bool fittedBendingValid = false;
     if (dispersionDesignChanged)
     {
         const auto constant = constantSection(
@@ -4549,6 +4559,8 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         const bool fitAtDesign = dispersionFitFrequency == lossDesignFrequency;
         const auto fitBending = intrinsicBendingSection(
             static_cast<double>(dispersionFitFrequency), sampleRate_);
+        fittedBending = fitBending;
+        fittedBendingValid = bendingIsIntrinsic;
         const auto fitConstant = fitAtDesign ? constant
             : constantSection(static_cast<double>(dispersionFitFrequency),
                               sampleRate_);
@@ -4578,8 +4590,8 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
     }
     if (dispersionDesignChanged || voice.bendingLossFactor != bendingFactor)
     {
-        const auto bending = bendingSection(
-            static_cast<double>(lossDesignFrequency), sampleRate_);
+        const auto bending = fittedBendingValid ? fittedBending
+            : bendingSection(static_cast<double>(lossDesignFrequency), sampleRate_);
         voice.bendingLossGain = static_cast<float>(bending.gain);
         voice.bendingLossA1 = static_cast<float>(bending.a1);
         voice.bendingLossA2 = static_cast<float>(bending.a2);
@@ -4635,8 +4647,9 @@ void AcustraEngine::configureVoice(Voice& voice, int stringIndex,
         const auto constantN1 = static_cast<float>(constant.n1);
         const auto constantN2 = static_cast<float>(constant.n2);
         const bool fitAtDesign = dispersionFitFrequency == lossDesignFrequency;
-        const auto fitBending = intrinsicBendingSection(
-            static_cast<double>(dispersionFitFrequency), referenceRate);
+        const auto fitBending = bendingIsIntrinsic ? bending
+            : intrinsicBendingSection(static_cast<double>(dispersionFitFrequency),
+                                      referenceRate);
         const auto fitConstant = fitAtDesign ? constant
             : constantSection(static_cast<double>(dispersionFitFrequency),
                               referenceRate);
