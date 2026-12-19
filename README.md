@@ -52,6 +52,10 @@ long per-version notes are in the
 - All Sound Off, or an MPE zone change, while Damp is held now leaves the
   idle strings under the hand. Before, they were let go for the rest of the
   hold, and a note struck under it rang on in them about twice as loud.
+- A held Damp now survives the engine resets that the Realism and calibration
+  setup calls make, as the Sustain hold always has. Before, such a reset
+  let go of the hand while Damp, or the G#-1 key, was still held, and the next
+  note rang open.
 
 ### 1.9.84 — 2026-12-18 — No doubled string tension at the saddle
 

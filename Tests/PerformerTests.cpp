@@ -2026,6 +2026,64 @@ void testSoundOffKeepsTheDampHandOnIdleStrings()
                + std::to_string(afterSoundOff) + " against " + std::to_string(held));
 }
 
+// setPerformanceRealism and setPhysicalCalibration reset the engine under a
+// Performer that does not see it. A Damp (panel or G#-1) or a Sustain latch
+// (panel or G-1) still in force must survive, as the Sustain hold always
+// has: before 1.9.85 the reset dropped the Damp, and the next note rang
+// open while the player still held the hand down.
+void testEngineResetsKeepTheHolds()
+{
+    const auto resets = std::array<std::pair<const char*, void (*)(Performer&)>, 2> {{
+        { "setPerformanceRealism", [](Performer& performer)
+          {
+              performer.engine().setPerformanceRealism(performer.engine().performanceRealism());
+          } },
+        { "setPhysicalCalibration", [](Performer& performer)
+          {
+              performer.engine().setPhysicalCalibration(acustra::fittedPhysicalCalibration);
+          } },
+    }};
+    const double held = dampedNoteTail([](Performer&, auto&&) {});
+    for (const auto& [name, reset] : resets)
+    {
+        const std::string what = name;
+        const double afterReset = dampedNoteTail([&](Performer& performer, auto&&)
+        {
+            reset(performer);
+            expect(performer.isHoldingDamp(), what + " dropped the panel Damp");
+        });
+        expect(afterReset < 1.25 * held,
+               "a note after " + what + " under Damp rang open: "
+                   + std::to_string(afterReset) + " against " + std::to_string(held));
+
+        auto performer = std::make_unique<Performer>();
+        performer->prepare(48000.0, 64);
+        std::array<float, 64> l {}, r {};
+        performer->beginBlock(l.data(), r.data(), 64);
+        performer->noteOn(0, 1, Performer::keyswitchDamp, 100);
+        performer->endBlock();
+        reset(*performer);
+        expect(performer->isHoldingDamp(), what + " dropped a held G#-1");
+        performer->beginBlock(l.data(), r.data(), 64);
+        performer->noteOff(0, 1, Performer::keyswitchDamp);
+        performer->endBlock();
+        expect(!performer->isHoldingDamp(), "G#-1's key-up did not lift Damp after " + what);
+
+        performer->setSustainHold(true);
+        reset(*performer);
+        expect(performer->isSustainActive() && performer->engine().isSustainHeld(),
+               what + " dropped the panel Sustain");
+        performer->setSustainHold(false);
+        performer->beginBlock(l.data(), r.data(), 64);
+        performer->noteOn(0, 1, Performer::keyswitchUniversalSustain, 100);
+        performer->endBlock();
+        expect(performer->isSustainActive(), "G-1 did not latch Sustain");
+        reset(*performer);
+        expect(performer->isSustainActive() && performer->engine().isSustainHeld(),
+               what + " dropped the G-1 Sustain latch");
+    }
+}
+
 // AcustraEngine::suspend, as a front end that sleeps uses it through the
 // player (the plug-in's processBlock). It is refused while a string is
 // played, and while the released chord's residue rings, however quietly,
@@ -2246,6 +2304,7 @@ int main()
     testUniversalSustainAndDampKeyswitchesAndHold();
     testDampKeyswitchIsLetGoAsAKey();
     testSoundOffKeepsTheDampHandOnIdleStrings();
+    testEngineResetsKeepTheHolds();
 
     if (failures != 0)
     {

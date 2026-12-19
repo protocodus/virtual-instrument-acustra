@@ -428,7 +428,8 @@ public:
     [[nodiscard]] bool isSustainHeld() const noexcept { return sustainHold_; }
     // Momentary multi-string hand choke: pressing damps all ringing and
     // sustained strings cleanly with natural hand contact; holding keeps the
-    // hand across all strings until released.
+    // hand across all strings until released. Kept across reset and prepare,
+    // like the Sustain hold.
     void setDampHold(bool hold) noexcept;
     [[nodiscard]] bool isDampHeld() const noexcept { return dampHold_; }
     // Continuous bridge-hand damping, 0 open to 1 fully muted. Exposed as a

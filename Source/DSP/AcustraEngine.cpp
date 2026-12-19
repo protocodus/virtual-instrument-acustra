@@ -2872,8 +2872,10 @@ void AcustraEngine::prepare(double sampleRate, int)
 
 void AcustraEngine::reset() noexcept
 {
+    // The Damp hold, like the Sustain hold, is the front end's and outlives
+    // a reset (setPerformanceRealism, setPhysicalCalibration, prepare), which
+    // leaves the idle strings under its hand (resetSoundState).
     resetSoundState();
-    dampHold_ = false;
     palmMute_ = targetPalmMute_;
     pitchBendSemitones_.fill(0.0f);
     mpeTimbre_.fill(-1.0f);
