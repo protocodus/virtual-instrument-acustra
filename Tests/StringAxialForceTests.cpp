@@ -42,12 +42,11 @@ struct AcustraEngineTestAccess
     // their cells again.
     static void forgetCellTables(AcustraEngine& engine)
     {
-        for (auto& tables : engine.axialCellTables_)
-            for (auto& table : tables)
-                table = AxialCellTable {};
+        for (auto& table : engine.axialCellTables_)
+            table = AxialCellTable {};
     }
-    static const AxialCellTable& cellTable(const AcustraEngine& engine, int string, int loop)
-    { return engine.axialCellTables_[static_cast<std::size_t>(string)][static_cast<std::size_t>(loop)]; }
+    static const AxialCellTable& cellTable(const AcustraEngine& engine, int string)
+    { return engine.axialCellTables_[static_cast<std::size_t>(string)]; }
     static auto bend(const AcustraEngine& engine, int string)
     { return engine.voiceBend(engine.voices_[static_cast<std::size_t>(string)]); }
     static float excursion(AcustraEngine& engine, int string)
@@ -600,7 +599,7 @@ void cellTableIsAPureCache()
             computing.process(&out[2], &out[3], 1);
             if (std::memcmp(&out[0], &out[2], 2 * sizeof(float)) != 0)
                 ++mismatches;
-            const auto& table = Access::cellTable(reading, 0, 0);
+            const auto& table = Access::cellTable(reading, 0);
             if (table.Filled() > 0 && table.PeriodBits() == previousKey)
                 ++heldKeys;
             previousKey = table.PeriodBits();

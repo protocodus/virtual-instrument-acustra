@@ -10524,7 +10524,7 @@ void AcustraEngine::evaluateStringAxialStretch(Voice& voice, int stringIndex) no
         }
         const float sum = axial.loopGeometry[loopIndex].SlopeIntegral<filters::AxialReduction::Alternating>(
             loop.delay, loop.writeIndex, period, axial.roundTrip, axial.stride, axial.validAge,
-            axialCellTables_[static_cast<std::size_t>(stringIndex)][loopIndex]);
+            axialCellTables_[static_cast<std::size_t>(stringIndex)]);
         stretch += static_cast<double>(period) * static_cast<double>(sum);
     }
     stretch *= static_cast<double>(axial.stretchScale);

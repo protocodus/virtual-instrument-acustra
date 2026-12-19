@@ -2290,10 +2290,14 @@ private:
     // corpus's absolute-ms one, is what a single per-stroke speed draw
     // should match. std of h*U(-1,1) is h/sqrt(3), so h = 0.3647*sqrt(3).
     static constexpr float strumSpeedJitterHalfWidth = 0.6317f;
-    // Each played string's two loops' stretch cells (AxialCellTable), last
-    // so the hot members above keep their offsets. A pure cache keyed by its
-    // inputs: copies, resets and rate changes need not touch it.
-    std::array<std::array<AxialCellTable, 2>, stringCount> axialCellTables_ {};
+    // Each played string's stretch cells (AxialCellTable), last so the hot
+    // members above keep their offsets. A pure cache keyed by its inputs:
+    // copies, resets and rate changes need not touch it. The cells depend
+    // only on the period, round trip and stride, which a string's two loops
+    // share, so both read one table: when the period moves, the second loop
+    // reads the cells the first has just recorded instead of computing the
+    // same values again (evaluateStringAxialStretch).
+    std::array<AxialCellTable, stringCount> axialCellTables_ {};
 };
 
 static_assert(alignof(AcustraEngine) <= 8);
