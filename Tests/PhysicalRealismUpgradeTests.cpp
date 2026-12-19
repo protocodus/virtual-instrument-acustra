@@ -329,6 +329,59 @@ void testMechanismC_And_F_EngineBehaviorAndPassivity()
     }
 }
 
+// Mechanism F modulates the force the string presses on the saddle, and the
+// under-saddle piezo sits beneath that same saddle: it reads the modulation as
+// the body does, as it already reads the axial observer's force. Until 1.9.85
+// the term reached only the body, and the Piezo bus was bit for bit the same
+// with the coupling on or off.
+void testMechanismF_ReachesBothSensors()
+{
+    constexpr int block = 64;
+    constexpr int frames = 24000;
+    std::array<std::vector<float>, 2> mainOut, piezoOut;
+    for (int idx = 0; idx < 2; ++idx)
+    {
+        auto engine = std::make_unique<acustra::AcustraEngine>();
+        acustra::EngineParameters p;
+        p.picking = acustra::PickingTechnique::Pick;
+        p.room = 0.0f;
+        p.piezoMix = 0.0f;
+        engine->setParameters(p);
+        auto r = engine->performanceRealism();
+        r.frettingPitch = false;
+        r.axialBridgeForceCoupling = (idx == 1);
+        engine->setPerformanceRealism(r);
+        engine->prepare(48000.0, block);
+        engine->setStringPerChannelMode(true);
+        engine->noteOn(40, 0.95f, 1);
+        std::array<float, block> l {}, rr {}, pz {};
+        for (int i = 0; i < frames; i += block)
+        {
+            engine->process(l.data(), rr.data(), acustra::AcustraEngine::OutputBuses { pz.data() }, block);
+            mainOut[static_cast<std::size_t>(idx)].insert(mainOut[static_cast<std::size_t>(idx)].end(), l.begin(), l.end());
+            piezoOut[static_cast<std::size_t>(idx)].insert(piezoOut[static_cast<std::size_t>(idx)].end(), pz.begin(), pz.end());
+        }
+    }
+    const auto relativeDb = [](const std::vector<float>& off, const std::vector<float>& on)
+    {
+        double signal = 0.0, difference = 0.0;
+        for (std::size_t i = 0; i < off.size(); ++i)
+        {
+            signal += double(off[i]) * off[i];
+            difference += (double(on[i]) - off[i]) * (double(on[i]) - off[i]);
+        }
+        return 10.0 * std::log10(std::max(difference, 1e-40) / std::max(signal, 1e-40));
+    };
+    const double mainDb = relativeDb(mainOut[0], mainOut[1]);
+    const double piezoDb = relativeDb(piezoOut[0], piezoOut[1]);
+    // Both sensors carry the term at a comparable share (Main -59 dB on this
+    // ff E2); the piezo's own saddle and preamp shape it, so only an order of
+    // magnitude is asked of the match.
+    expect(piezoDb > -90.0 && std::abs(piezoDb - mainDb) < 20.0,
+           "Mechanism F did not reach the piezo as it reaches the body: Main "
+               + std::to_string(mainDb) + " dB, Piezo " + std::to_string(piezoDb) + " dB");
+}
+
 } // namespace
 
 int main()
@@ -336,6 +389,7 @@ int main()
     testMechanismD_FingerContactInvariants();
     testMechanismE_PolarizationRotationReciprocity();
     testMechanismC_And_F_EngineBehaviorAndPassivity();
+    testMechanismF_ReachesBothSensors();
     if (gFailures == 0)
         std::cout << "All PhysicalRealismUpgradeTests passed\n";
     return gFailures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

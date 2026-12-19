@@ -11402,7 +11402,11 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                 // stroke a from the bridge) stands far above the string's mean
                 // slope for a stroke near the bridge: at 1.9.83's 60 mm Pick
                 // the coupling carried -7.3 dB of a hard E2's energy. The
-                // result passes the 16 Hz (releaseStepPole_) DC blocker.
+                // result passes the 16 Hz (releaseStepPole_) DC blocker. The
+                // under-saddle piezo is pressed by the same saddle force, so
+                // it reads the modulation at the string's sensitivity, as it
+                // reads the axial observer's force (before 1.9.85 only the
+                // body heard it).
                 const float staticTension = voice.tensionNewtons > 0.0f
                     ? voice.tensionNewtons : fallbackVoiceTension(voice);
                 if (staticTension > 1.0f && newtonScale > 0.0f)
@@ -11419,6 +11423,8 @@ void AcustraEngine::process(float* left, float* right, const OutputBuses& buses,
                     {
                         axialBodyForce += modForce;
                         axialBodyMoment += arm * modForce;
+                        axialPiezoForce += piezoStringWeights_[static_cast<std::size_t>(string)]
+                            * modForce;
                     }
                 }
             }
